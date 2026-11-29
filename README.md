@@ -95,9 +95,9 @@ are actually implemented.
 3. Choose `1` to run the self-check. You should see several `[PASS]` lines.
 4. Press Enter to return to the menu. Choose `0` when finished.
 
-If you launch it from PowerShell instead, run `.\ lucidswitch2.exe --menu`
-(without the space after the backslash) to open the same menu, or use
-`.\ lucidswitch2.exe --help` to list command-line options.
+If you launch it from PowerShell instead, run
+`.\lucidswitch2.exe --menu` to open the same menu, or use
+`.\lucidswitch2.exe --help` to list command-line options.
 
 ### Windows (PowerShell)
 
