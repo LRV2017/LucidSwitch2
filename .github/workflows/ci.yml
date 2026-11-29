@@ -104,6 +104,19 @@ jobs:
         shell: bash
 
       
+      - name: Verify double-click launcher menu
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            LUCID_BIN="./build/Release/lucidswitch2.exe"
+          else
+            LUCID_BIN="./build/lucidswitch2"
+          fi
+          printf '1\\n\\n0\\n' | "$LUCID_BIN" > build/interactive-launcher.txt
+          grep -q 'Interactive Launcher' build/interactive-launcher.txt
+          grep -q 'Foundation self-test passed' build/interactive-launcher.txt
+          grep -q 'Exiting LucidSwitch2' build/interactive-launcher.txt
+        shell: bash
+
       - name: Prepare Windows executable package
         if: runner.os == 'Windows'
         shell: pwsh
@@ -118,11 +131,15 @@ jobs:
 
           Executable: lucidswitch2.exe
 
+          DOUBLE-CLICK lucidswitch2.exe to open the interactive launcher.
+          Choose "1" to run the emulator self-check, or "0" to exit.
+          The launcher stays open instead of immediately closing.
+
           This is an experimental clean-room emulator research build. It is not
           a playable Switch or Switch 2 emulator and does not run commercial games.
 
-          Run a basic check from PowerShell:
-            .\lucidswitch2.exe --self-test
+          You can also open PowerShell in this folder and run:
+            .\\lucidswitch2.exe --self-test
 
           Read README.md for supported research demos and current limitations.
           '@ | Set-Content -Encoding utf8 -Path (Join-Path $packageDir "BUILD-INFO.txt")
