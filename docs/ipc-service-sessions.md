@@ -35,8 +35,11 @@ receive-list descriptors.
 CMIF domain headers, domain object IDs, TIPC, service-port registration ABI,
 guest TLS command buffers, SVC SendSyncRequest/ReplyAndReceive integration,
 cross-process handle transfer, service permissions, and named Horizon service
-implementations are not included. The process-scoped session router is not
-wired into the guest CPU or kernel runtime yet.
+implementations are not included. The session router can now be joined to the kernel's process-local typed handle
+ table through `KernelIpcBridge`. The bridge supports connect, owner-checked
+ dispatch, raw-data-only request parsing, CMIF response encoding, and close with
+ paired service-session/kernel-handle cleanup. The bridge remains a host-side
+ API: no guest SVC, TLS command buffer, or guest ABI calls it yet.
 
 ## Validation
 
