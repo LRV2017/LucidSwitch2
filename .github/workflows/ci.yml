@@ -103,6 +103,19 @@ jobs:
           grep -q 'guest A64 instructions executed through the process runtime' build/nso-loader-demo.txt
         shell: bash
 
+      - name: Verify NRO process loading and guest execution
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            LUCID_BIN="./build/Release/lucidswitch2.exe"
+          else
+            LUCID_BIN="./build/lucidswitch2"
+          fi
+          "$LUCID_BIN" --nro-process-demo > build/nro-process-demo.txt
+          grep -q 'NRO text and BSS are mapped into process-owned memory' build/nro-process-demo.txt
+          grep -q 'text is read/execute and BSS is read/write' build/nro-process-demo.txt
+          grep -q 'guest A64 code executed through the process scheduler and block cache' build/nro-process-demo.txt
+        shell: bash
+
       - name: Run bounded CPU demo
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
