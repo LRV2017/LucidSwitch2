@@ -321,6 +321,28 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                     thread.context.x[1] = response_size;
                     break;
                 }
+                case SvcCreateThread: {
+                    const std::uint64_t entry_point = thread.context.x[0];
+                    const std::uint64_t argument = thread.context.x[1];
+                    const std::uint64_t stack_pointer = thread.context.x[2];
+                    const std::uint64_t raw_priority = thread.context.x[3];
+                    std::uint32_t new_thread_id = 0U;
+                    const bool valid_guest_context =
+                        raw_priority <= 63U &&
+                        entry_point != 0U && (entry_point & 3U) == 0U &&
+                        stack_pointer != 0U && (stack_pointer & 0xFULL) == 0U &&
+                        memory.can_access(entry_point, 4U,
+                            core::MemoryPermission::Execute) &&
+                        memory.can_access(stack_pointer - 1U, 1U,
+                            core::MemoryPermission::Write);
+                    const bool created = valid_guest_context &&
+                        create_thread(thread.process_id, entry_point,
+                            stack_pointer, static_cast<std::uint8_t>(raw_priority),
+                            argument, new_thread_id, nullptr);
+                    thread.context.x[0] = created ? new_thread_id : 0U;
+                    thread.context.x[1] = created ? 0U : 1U;
+                    break;
+                }
                 case SvcCloseSession: {
                     std::string bridge_error;
                     std::uint32_t session_handle = 0U;
