@@ -455,6 +455,26 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                     thread.context.x[0] = unlocked ? 0U : 1U;
                     break;
                 }
+                case SvcCloseSyncHandle: {
+                    const std::uint64_t raw_handle = thread.context.x[0];
+                    std::uint64_t object_id = 0U;
+                    bool is_sync_handle = false;
+                    if (raw_handle <= std::numeric_limits<std::uint32_t>::max()) {
+                        const auto handle = static_cast<std::uint32_t>(raw_handle);
+                        is_sync_handle =
+                            resolve_handle(thread.process_id, handle,
+                                KernelObjectType::Event, object_id) ||
+                            resolve_handle(thread.process_id, handle,
+                                KernelObjectType::Semaphore, object_id) ||
+                            resolve_handle(thread.process_id, handle,
+                                KernelObjectType::Mutex, object_id);
+                    }
+                    const bool closed = is_sync_handle &&
+                        close_handle(thread.process_id,
+                            static_cast<std::uint32_t>(raw_handle));
+                    thread.context.x[0] = closed ? 0U : 1U;
+                    break;
+                }
                 case SvcMapMemory:
                 case SvcProtectMemory: {
                     const std::uint64_t base = thread.context.x[0];
