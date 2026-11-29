@@ -1021,8 +1021,10 @@ bool Runtime::signal_event(const std::uint32_t owner_process,
     }
     object->signaled = true;
     if (object->auto_reset) {
+        // The awakened guest waiter retries its SVC and consumes the signal
+        // through try_wait_event; do not consume it while merely waking it.
         std::uint32_t awakened = 0U;
-        if (wake_one_waiter(object_id, awakened)) object->signaled = false;
+        (void)wake_one_waiter(object_id, awakened);
     } else {
         (void)wake_waiters(object_id);
     }
