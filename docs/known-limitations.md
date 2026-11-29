@@ -62,7 +62,7 @@ The guest GPU memory class is bounded host-backed storage, not a hardware memory
 - The runner uses a fixed 64 KiB stack, bounded guest memory, and a maximum 10,000,000-instruction budget.
 - The emulated CPU supports only the documented A64 subset. Real homebrew commonly depends on many instructions and services not implemented here.
 - The current implementation uses one coarse RWX guest RAM mapping; it does not yet enforce per-segment text/rodata/data page permissions.
-- No loader configuration entries or general system-call ABI are provided; only SVC 0x10 and 0x1E are dispatched. The process/thread manager is a host-side substrate, not a guest Horizon runtime; HIPC/CMIF, filesystem, input, audio, display, and guest GPU are not integrated.
+- No Horizon loader-configuration entries or Horizon-compatible syscall ABI are provided. The private Lucid guest process runtime exposes selected SVCs for process/thread identity, synchronization objects and waits, checked process-memory management, and raw-data-only HIPC/CMIF service calls. Horizon named services, filesystem/content access, input, audio, display, and guest GPU command processing are not integrated.
 - An instruction-budget stop proves only that this small program ran for the requested number of instructions; it is not evidence of game compatibility.
 - Protected NSP/XCI/NCA content and production/title-key decryption are not supported.
 
