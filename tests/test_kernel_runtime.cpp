@@ -644,6 +644,96 @@ void test_guest_wait_event_blocks_and_retries_svc() {
         "guest waiter retries WaitEvent, closes its event handle, then exits through SVCs");
 }
 
+void test_guest_create_thread_svc_dispatches_child() {
+    using namespace lucid;
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t process = 0U;
+    expect(runtime.create_process("guest-create-thread", process, &error),
+        "create process for guest thread-creation SVC test");
+
+    constexpr std::uint64_t parent_code = 0x1000U;
+    constexpr std::uint64_t child_code = 0x2000U;
+    constexpr std::uint64_t parent_stack = 0x3000U;
+    constexpr std::uint64_t child_stack = 0x4000U;
+    constexpr std::size_t page_size = 0x1000U;
+    expect(runtime.map_process_region(process, parent_code, page_size,
+               core::MemoryPermission::ReadWrite, &error) &&
+           runtime.map_process_region(process, child_code, page_size,
+               core::MemoryPermission::ReadWrite, &error) &&
+           runtime.map_process_region(process, parent_stack, page_size,
+               core::MemoryPermission::ReadWrite, &error) &&
+           runtime.map_process_region(process, child_stack, page_size,
+               core::MemoryPermission::ReadWrite, &error),
+        "map separate guest parent/child code and stack pages");
+
+    const std::array<std::uint32_t, 7U> parent_program{
+        0xD2840000U, // MOVZ X0,#0x2000: child entry point.
+        0xD2800541U, // MOVZ X1,#42: child argument.
+        0xD28A0002U, // MOVZ X2,#0x5000: child stack pointer.
+        0xD2800023U, // MOVZ X3,#1: child priority.
+        0xD4000E01U, // SVC #0x70: Lucid CreateThread.
+        0xAA0003E5U, // MOV X5,X0: retain child thread ID.
+        0xD4000081U  // SVC #0x04: YieldThread.
+    };
+    const std::array<std::uint32_t, 2U> child_program{
+        0x91000400U, // ADD X0,X0,#1.
+        0x14000000U  // B .
+    };
+    const auto encode_words = [](const auto& words) {
+        std::vector<std::uint8_t> bytes(words.size() * 4U);
+        for (std::size_t index = 0U; index < words.size(); ++index) {
+            for (std::size_t byte = 0U; byte < 4U; ++byte) {
+                bytes[index * 4U + byte] = static_cast<std::uint8_t>(
+                    (words[index] >> (byte * 8U)) & 0xFFU);
+            }
+        }
+        return bytes;
+    };
+    const auto parent_bytes = encode_words(parent_program);
+    const auto child_bytes = encode_words(child_program);
+    expect(runtime.write_process_memory(process, parent_code, parent_bytes, &error) &&
+           runtime.write_process_memory(process, child_code, child_bytes, &error) &&
+           runtime.protect_process_region(process, parent_code, page_size,
+               core::MemoryPermission::Read | core::MemoryPermission::Execute, &error) &&
+           runtime.protect_process_region(process, child_code, page_size,
+               core::MemoryPermission::Read | core::MemoryPermission::Execute, &error),
+        "install read/execute guest code for the parent and child");
+
+    std::uint32_t parent_thread = 0U;
+    std::uint32_t scheduled = 0U;
+    expect(runtime.create_thread(process, parent_code,
+               parent_stack + page_size, 5U, 0U,
+               parent_thread, &error) &&
+           runtime.schedule_next(scheduled, &error) && scheduled == parent_thread,
+        "schedule the parent before it requests a new guest thread");
+
+    kernel::ThreadRunReport report{};
+    expect(runtime.run_current(parent_program.size(), report, &error) &&
+           runtime.current_thread_id() != parent_thread,
+        "guest CreateThread creates a ready child and YieldThread dispatches it");
+
+    kernel::ThreadInfo parent_info{}, child_info{};
+    expect(runtime.get_thread(parent_thread, parent_info) &&
+           parent_info.state == kernel::ThreadState::Ready &&
+           parent_info.context.x[5] != 0U,
+        "return the child thread ID to the parent and preserve its ready state");
+    const std::uint32_t child_thread =
+        static_cast<std::uint32_t>(parent_info.context.x[5]);
+    expect(runtime.get_thread(child_thread, child_info) &&
+           child_info.state == kernel::ThreadState::Running &&
+           child_info.context.program_counter == child_code &&
+           child_info.context.sp == child_stack + page_size &&
+           child_info.context.x[0] == 42U,
+        "initialize child PC, writable stack, argument register and running scheduler state");
+
+    expect(runtime.run_current(2U, report, &error) &&
+           runtime.get_thread(child_thread, child_info) &&
+           report.instructions_executed == 2U &&
+           child_info.context.x[0] == 43U &&
+           child_info.state == kernel::ThreadState::Running,
+        "execute the child guest thread through the same process block cache");
+}
 void test_guest_svc_rejects_truncated_handles() {
     using namespace lucid;
     kernel::Runtime runtime;
@@ -857,6 +947,7 @@ int main() {
     test_guest_svc_abi_executes_inside_process_runtime();
     test_guest_wait_event_blocks_and_retries_svc();
     test_guest_svc_rejects_truncated_handles();
+    test_guest_create_thread_svc_dispatches_child();
     test_guest_memory_svc_maps_protects_and_unmaps();
     test_guest_semaphore_and_mutex_svc_operations();
     test_guest_yield_svc_switches_to_ready_thread();
