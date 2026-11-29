@@ -9,7 +9,7 @@ This document is intentionally blunt so the project's maturity is not overstated
 - Exception routing models selected EL1 state and vector slots only; there is no full exception entry/return, banked state, or privilege-transition model.
 - Timer output, interrupt-controller signals, and MMIO device accesses are not yet connected to CPU execution.
 - The guest GPU command processor accepts only the original documented Lucid test packet format; it is not a console GPU command processor.
-- No guest operating system, kernel, or system-service implementation exists.
+- Lucid now has a private cooperative process/thread runtime, per-process checked address spaces, a small guest SVC ABI, and a raw-data-only guest HIPC/CMIF path into host-registered services. These are research/test facilities, not a Horizon-compatible kernel, process manager, service manager, or system-service implementation.
 - Only a restricted minimal NRO0 homebrew execution prototype exists; it is not a general console executable/package loader.
 - No firmware, keys, game images, SDK files, leaked materials, or commercial assets are included or supported by this scaffold.
 - The memory bus is a generic host-side physical backing store, not a map of any real console.
@@ -43,20 +43,20 @@ The guest GPU memory class is bounded host-backed storage, not a hardware memory
 
 ## Phase 8 compatibility research
 
-- The NRO0/NSO0 inspector reads plaintext metadata only. The separate Phase 9 NRO runner accepts plaintext NRO0 with a direct entry branch and bounded relative MOD0 relocation support; it does not decompress, verify module hashes, perform symbol linking, import modules, or provide Horizon services.
-- NRO inspection currently supports the classic uncompressed file-offset layout; compressed/extended NRO variants are rejected.
-- NSO compression, hash-check, execute-only, and Zstd flags are reported, but the segment contents are not decompressed or hash-verified.
+- The NRO0/NSO0 inspector reads plaintext metadata. A separate restricted NRO runner accepts plaintext NRO0 with a direct entry branch and bounded relative MOD0 relocation support; it does not decompress NRO variants, perform symbol linking, import modules, or provide Horizon services.
+- NRO inspection and the restricted NRO runner currently support the classic uncompressed file-offset layout; compressed/extended NRO variants are rejected.
+- A separate bounded NSO loader now decodes flagged LZ4 blocks, verifies flagged SHA-256 segment digests, maps text/rodata/data with execute/read/write permissions, reserves BSS, and can load the image into the private process runtime. It rejects ZBIC/Zstandard-compressed sections and does not perform NSO dynamic relocations, symbol resolution, imports, TLS setup, or Horizon launch configuration. See nso-loader.md.
 - No NCA content archive parser or encrypted content processing is implemented.
 - No production keys or title keys are stored, retrieved, derived, or used.
 - Original Switch and Switch 2 have distinct compatibility profiles. Parsing an original-Switch NRO0 or NSO0 header is not Switch 2 support.
-- There is no Horizon OS process runtime, full SVC ABI, scheduler, HIPC/CMIF service stack, filesystem service, audio/input/display service set, or target GPU command processor.
+- There is no Horizon-compatible process runtime, full Horizon SVC ABI, preemptive Horizon scheduler, HIPC descriptor/domain transport, named Horizon service set, filesystem service, audio/input/display service set, or target GPU command processor.
 - The Vulkan renderer is a host renderer for original LucidSwitch2 test geometry. It does not emulate Maxwell or Ampere guest GPU commands or shaders.
 - No commercial Switch or Switch 2 game is currently loadable or claimed compatible.
 
 
 ## Phase 9 restricted NRO runner
 
-- Only plaintext, uncompressed NRO0 with a zero flags field is accepted. NSO0 is metadata-only.
+- The restricted Phase 9 NRO runner accepts only plaintext, uncompressed NRO0 with a zero flags field. NSO modules use the separate profile in nso-loader.md.
 - The NRO-start branch must be an A64 B-immediate instruction that targets the validated .text segment.
 - MOD0 parsing supports only bounded, symbol-free AArch64 RELATIVE/NONE RELA entries and RELR relative relocations; other relocation types are rejected.
 - The runner uses a fixed 64 KiB stack, bounded guest memory, and a maximum 10,000,000-instruction budget.
@@ -89,21 +89,21 @@ The guest GPU memory class is bounded host-backed storage, not a hardware memory
 
 - The interpreter adds MOVN, ADR/ADRP, logical immediates, CSEL/CSINC/CSINV/CSNEG, UDIV/SDIV, LSLV/LSRV/ASRV/RORV, MADD/MSUB, BL and BLR. This is still a small subset of ARMv8-A.
 - Most Advanced SIMD/NEON vector instructions, atomic/exclusive memory operations, pointer authentication, broad load/store addressing modes, exception-syndrome completeness, and full system-register behavior remain unimplemented.
-- These additional instructions are CPU groundwork; there is still no general NRO/NSO process loader, Horizon ABI, service manager, guest GPU, or commercial-game launch path.
+- These additional instructions are CPU groundwork; the bounded NSO loader and restricted NRO runner do not provide a general Horizon loader, Horizon ABI, full service manager, guest GPU, or commercial-game launch path.
 
 
 ## Guest kernel runtime substrate
 
-- The new process/thread scheduler is deterministic and cooperative. It is not preemptive, has no timer quantum, and is not connected to automatic CPU execution.
-- Kernel handles are process-local typed identifiers only; event, mutex, semaphore, session, and transfer-memory objects do not yet implement their guest-visible behavior.
-- Address-space ownership, executable mapping, process launch parameters, TLS ABI, HIPC/CMIF integration, and Horizon services remain unimplemented. Only EL0 SVC 0x10 and 0x1E are dispatched.
+- The private process/thread scheduler is deterministic and cooperative. It is not preemptive, has no timer quantum, and is not a Horizon scheduler.
+- Event, mutex, semaphore, and session host objects exist. Only process/thread identity, thread exit/yield, processor/tick queries, and raw HIPC/CMIF session open/send/close are exposed through Lucid-private guest SVCs; guest wait semantics, guest process/thread creation, transfer-memory semantics, and Horizon handle ABI are not implemented.
+- The process runtime owns checked address spaces and can load restricted AArch64 static ELF and the bounded NSO profile. General Horizon loader metadata, launch arguments, TLS ABI, dynamic linking, and Horizon services remain unimplemented.
 
 
 ## HIPC/CMIF framing foundation
 
-- The parser supports only raw-data-only HIPC frames and CMIF Request/RequestWithContext messages. Pointer/static descriptors, send/receive/exchange buffers, PID, special headers, and copy/move handles are rejected.
-- CMIF domain headers and domain object routing are not supported. The service registry now has a bounded host-side session lifecycle (64 services / 4,096 sessions), process-owner checks, close/unregister rules, and bounded dispatch, but it is not Horizon service-manager emulation.
-- Session IDs are emulator-local host capabilities stored behind process-local kernel Session handles by KernelIpcBridge. The bridge is a host API; it is not called by guest SVCs or TLS command buffers. No real guest HIPC descriptor/handle transport, TIPC, cross-process handle transfer, or named Horizon service implementation exists.
+- The parser supports only raw-data-only HIPC frames and CMIF Request/RequestWithContext messages. Pointer/static descriptors, send/receive/exchange buffers, PID, special headers, copied/moved handles, and CMIF domain objects are rejected.
+- The service registry has bounded registration/session lifecycle (64 services / 4,096 sessions), owner checks, and bounded dispatch. Guest SVCs can open a registered service, submit a raw HIPC/CMIF message from process memory, copy its SFCO response back into process memory, and close the session. This is Lucid-private IPC plumbing, not Horizon service-manager emulation.
+- No guest HIPC descriptor/handle transport, TLS command buffers, TIPC, cross-process handle transfer, named Horizon service implementation, or full HIPC ABI exists.
 
 
 ## NRO MOD0 relocation subset
@@ -135,7 +135,7 @@ The guest GPU memory class is bounded host-backed storage, not a hardware memory
 
 - SVC 0x10 returns virtual processor 0 because the current execution model has one CPU.
 - SVC 0x1E returns the deterministic virtual timer counter. The counter currently advances one tick per guest instruction and is not calibrated to the Switch hardware counter frequency.
-- Other SVC numbers are not dispatched and remain on the guest EL1 vector path. WaitSynchronization (0x18), IPC send/receive, thread/process creation and termination, mutex/event semantics, memory mapping/query calls, and the remainder of the Horizon SVC table are not implemented.
+- The private Lucid SVC ABI additionally includes guest ExitThread, GetProcessId, GetThreadId, YieldThread, ConnectToService, SendSyncRequest, and CloseSession. These immediate values are not Horizon syscall definitions. Horizon WaitSynchronization, compatible IPC send/receive, guest process/thread creation, guest mutex/event/semaphore waits, memory mapping/query calls, and the rest of the Horizon SVC table are not implemented.
 
 
 ## AArch64 literal loads
