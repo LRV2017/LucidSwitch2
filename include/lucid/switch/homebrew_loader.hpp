@@ -2,8 +2,10 @@
 
 #include "lucid/core/emulator.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <string>
 
 namespace lucid::switchfmt {
@@ -11,6 +13,34 @@ namespace lucid::switchfmt {
 inline constexpr std::uint64_t DefaultNroInstructionBudget = 100000U;
 inline constexpr std::uint64_t MaximumNroInstructionBudget = 10000000U;
 inline constexpr std::uint64_t NroHomebrewStackSize = 64ULL * 1024ULL;
+
+struct NroMappedRegion {
+    std::uint64_t address{};
+    std::size_t size{};
+};
+
+struct NroLoadInfo {
+    std::uint64_t image_base{};
+    std::uint64_t entry_point{};
+    std::uint64_t text_address{};
+    std::uint64_t rodata_address{};
+    std::uint64_t data_address{};
+    std::uint64_t bss_address{};
+    std::uint64_t image_memory_bytes{};
+    std::uint64_t relocations_applied{};
+    std::array<NroMappedRegion, 4U> mapped_regions{};
+    std::size_t mapped_region_count{};
+};
+
+// Loads the same bounded plaintext NRO0 profile as the standalone runner
+// into an existing address space. Each segment is mapped with final W^X
+// permissions after its relocated bytes have been copied.
+[[nodiscard]] bool load_restricted_nro_memory_image(
+    std::span<const std::uint8_t> image,
+    core::MemoryBus& memory,
+    std::uint64_t image_base,
+    NroLoadInfo& info,
+    std::string* error = nullptr);
 
 struct NroHomebrewRunReport {
     std::uint64_t image_base{};
