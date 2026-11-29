@@ -102,8 +102,8 @@ The guest GPU memory class is bounded host-backed storage, not a hardware memory
 ## HIPC/CMIF framing foundation
 
 - The parser supports only raw-data-only HIPC frames and CMIF Request/RequestWithContext messages. Pointer/static descriptors, send/receive/exchange buffers, PID, special headers, and copy/move handles are rejected.
-- CMIF domain headers and domain object routing are not supported. The service registry is a host dispatch abstraction, not Horizon service-manager emulation.
-- No real guest TLS command buffer, SVC IPC calls, HIPC session/handle lifecycle, TIPC, or named Horizon service implementation exists.
+- CMIF domain headers and domain object routing are not supported. The service registry now has a bounded host-side session lifecycle (64 services / 4,096 sessions), process-owner checks, close/unregister rules, and bounded dispatch, but it is not Horizon service-manager emulation.
+- Session IDs are emulator-local host capabilities, not guest kernel handles. No real guest TLS command buffer, SVC IPC calls, HIPC descriptor/handle transport, TIPC, cross-process handle transfer, or named Horizon service implementation exists.
 
 
 ## NRO MOD0 relocation subset
