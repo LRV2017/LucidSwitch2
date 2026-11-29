@@ -35,6 +35,7 @@ inline constexpr std::uint16_t SvcWaitSemaphore = 0x56U;
 inline constexpr std::uint16_t SvcCreateMutex = 0x57U;
 inline constexpr std::uint16_t SvcLockMutex = 0x58U;
 inline constexpr std::uint16_t SvcUnlockMutex = 0x59U;
+inline constexpr std::uint16_t SvcCloseSyncHandle = 0x5AU;
 inline constexpr std::uint16_t SvcMapMemory = 0x60U;
 inline constexpr std::uint16_t SvcUnmapMemory = 0x61U;
 inline constexpr std::uint16_t SvcProtectMemory = 0x62U;
