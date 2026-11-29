@@ -449,12 +449,10 @@ bool load_restricted_nro_memory_image(
         memory_bytes += segment.memory_size;
     }
 
-    std::uint64_t bss_end = 0U;
+    const std::uint64_t image_size = static_cast<std::uint64_t>(image.size());
     if (bss_offset > image.size() ||
         executable.bss_size > image.size() - bss_offset ||
-        image_base > std::numeric_limits<std::uint64_t>::max() - image.size() ||
-        !checked_add(image_base, static_cast<std::uint64_t>(image.size()), bss_end) ||
-        bss_end > GuestAddressLimit) {
+        image_size > GuestAddressLimit - image_base) {
         set_error(error, "The NRO process image exceeds its validated guest address range.");
         return false;
     }
