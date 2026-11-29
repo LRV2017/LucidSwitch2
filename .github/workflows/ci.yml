@@ -64,6 +64,19 @@ jobs:
           fi
         shell: bash
 
+      - name: Verify guest SVCs execute inside the process runtime
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            LUCID_BIN="./build/Release/lucidswitch2.exe"
+          else
+            LUCID_BIN="./build/lucidswitch2"
+          fi
+          "$LUCID_BIN" --kernel-svc-demo > build/guest-svc-demo.txt
+          grep -q 'guest SVC enters the kernel runtime and returns to EL0' build/guest-svc-demo.txt
+          grep -q 'process and thread identity queries' build/guest-svc-demo.txt
+          grep -q 'virtual ticks advance' build/guest-svc-demo.txt
+        shell: bash
+
       - name: Run bounded CPU demo
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
