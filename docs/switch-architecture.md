@@ -42,7 +42,7 @@ The current parser accepts the classic plaintext, uncompressed file-offset layou
 
 NSO is the main executable module format. Its 0x100-byte header carries version and flags; text/rodata/data file offsets, guest memory offsets, and uncompressed sizes; BSS size; a 32-byte module ID; compressed segment sizes; and version-dependent metadata. Segment flags can indicate LZ4 compression, hash checks, execute-only text, and Zstd compression in newer formats.
 
-The current parser accepts plaintext NSO0 headers and validates file and memory ranges, overlap, sizes, supported flags, and reserved fields. It reports compression and hash metadata, but does not decompress LZ4/Zstd data or verify segment hashes.
+The plaintext NSO inspector validates header fields, file and memory ranges, overlap, sizes, flags, and reserved fields. A separate bounded NSO loader accepts caller-supplied entry offsets, decompresses flagged LZ4 segments, verifies flagged SHA-256 digests, maps text/rodata/data with appropriate permissions, reserves BSS, and can load into the private process runtime. ZBIC/Zstandard compression, NSO dynamic relocations, symbol/import resolution, TLS, and Horizon launch metadata remain unsupported. See [nso-loader.md](nso-loader.md).
 
 ### NCA and installed game content
 
