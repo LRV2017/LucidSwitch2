@@ -186,34 +186,38 @@ bool resolve_signed_image_offset(const std::uint64_t base,
 }
 bool relocate_image_pointer(const std::int64_t addend,
                             const std::uint64_t image_size,
+                            const std::uint64_t image_base,
                             std::uint64_t& result) noexcept {
     if (addend < 0) {
         const std::uint64_t magnitude =
             static_cast<std::uint64_t>(-(addend + 1)) + 1U;
-        if (magnitude > kGuestImageBase) return false;
-        result = kGuestImageBase - magnitude;
+        if (magnitude > image_base) return false;
+        result = image_base - magnitude;
     } else {
         const std::uint64_t amount = static_cast<std::uint64_t>(addend);
-        if (amount > std::numeric_limits<std::uint64_t>::max() - kGuestImageBase)
+        if (amount > std::numeric_limits<std::uint64_t>::max() - image_base)
             return false;
-        result = kGuestImageBase + amount;
+        result = image_base + amount;
     }
-    return result >= kGuestImageBase &&
-           result - kGuestImageBase < image_size;
+    return result >= image_base &&
+           result - image_base < image_size;
 }
 bool relocate_implicit_image_pointer(const std::uint64_t addend,
                                      const std::uint64_t image_size,
+                                     const std::uint64_t image_base,
                                      std::uint64_t& result) noexcept {
     if (addend >= image_size ||
-        addend > std::numeric_limits<std::uint64_t>::max() - kGuestImageBase)
+        addend > std::numeric_limits<std::uint64_t>::max() - image_base)
         return false;
-    result = kGuestImageBase + addend;
+    result = image_base + addend;
     return true;
 }
 
 bool prepare_nro_memory_image(const ExecutableInfo& info,
                               const std::vector<std::uint8_t>& file,
+                              const std::uint64_t image_base,
                               std::vector<std::uint8_t>& image,
+                              std::uint64_t& bss_offset,
                               std::uint64_t& relocation_count,
                               std::string* error) {
     std::uint64_t image_end = info.declared_image_size;
@@ -227,6 +231,7 @@ bool prepare_nro_memory_image(const ExecutableInfo& info,
         set_error(error, "The NRO image and BSS exceed the 512 MiB loader limit.");
         return false;
     }
+    bss_offset = image_end;
     image_end += info.bss_size;
     try {
         image.assign(static_cast<std::size_t>(image_end), 0U);
@@ -259,10 +264,12 @@ bool prepare_nro_memory_image(const ExecutableInfo& info,
     if (!read_relative(8U, image_end, bss_start) ||
         !read_relative(12U, image_end, bss_end) ||
         bss_end < bss_start || bss_end - bss_start != info.bss_size ||
-        bss_start < info.declared_image_size) {
-        set_error(error, "The MOD0 BSS range is invalid or does not match the NRO BSS size.");
+        bss_start < info.declared_image_size || bss_start != bss_offset ||
+        bss_end != bss_offset + info.bss_size) {
+        set_error(error, "The MOD0 BSS range is invalid or does not match the contiguous NRO BSS profile.");
         return false;
     }
+    bss_offset = bss_start;
 
     std::uint64_t dynamic_offset = 0U;
     if (!read_relative(4U, info.declared_image_size, dynamic_offset) ||
@@ -330,7 +337,7 @@ bool prepare_nro_memory_image(const ExecutableInfo& info,
             return false;
         }
         std::uint64_t relocated = 0U;
-        if (!relocate_image_pointer(addend, image.size(), relocated)) {
+        if (!relocate_image_pointer(addend, image.size(), image_base, relocated)) {
             set_error(error, "A RELATIVE relocation addend points outside the NRO image.");
             return false;
         }
@@ -352,7 +359,7 @@ bool prepare_nro_memory_image(const ExecutableInfo& info,
             std::uint64_t relocated = 0U;
             if (!relocate_implicit_image_pointer(
                     read_image_u64(image, static_cast<std::size_t>(entry)),
-                    image.size(), relocated)) {
+                    image.size(), image_base, relocated)) {
                 set_error(error, "A RELR addend points outside the NRO image.");
                 return false;
             }
@@ -377,7 +384,7 @@ bool prepare_nro_memory_image(const ExecutableInfo& info,
                 std::uint64_t relocated = 0U;
                 if (!relocate_implicit_image_pointer(
                         read_image_u64(image, static_cast<std::size_t>(target)),
-                        image.size(), relocated)) {
+                        image.size(), image_base, relocated)) {
                     set_error(error, "A RELR bitmap addend points outside the NRO image.");
                     return false;
                 }
@@ -599,8 +606,10 @@ bool run_restricted_nro_homebrew(
     if (!calculate_guest_size(info, guest_size, error)) return false;
 
     std::vector<std::uint8_t> image;
+    std::uint64_t bss_offset = 0U;
     std::uint64_t relocation_count = 0U;
-    if (!prepare_nro_memory_image(info, bytes, image, relocation_count, error))
+    if (!prepare_nro_memory_image(info, bytes, kGuestImageBase,
+            image, bss_offset, relocation_count, error))
         return false;
 
     core::Emulator emulator;
