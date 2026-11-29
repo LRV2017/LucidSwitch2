@@ -340,6 +340,118 @@ void test_kernel_ipc_bridge() {
            "release the remaining process's handle and service session");
 }
 
+void test_guest_ipc_svc_round_trip() {
+    using namespace lucid;
+    using namespace lucid::ipc;
+
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t process = 0U;
+    expect(runtime.create_process("guest-ipc-client", process, &error),
+        "create a guest process for end-to-end IPC SVC testing");
+
+    ServiceManager services;
+    expect(services.register_service("echo", &error),
+        "register an echo service for guest IPC");
+    expect(services.register_command("echo", 7U,
+        [](std::span<const std::uint8_t> input,
+           std::vector<std::uint8_t>& output,
+           std::uint32_t& result, std::string*) {
+            output.assign(input.begin(), input.end());
+            result = 0U;
+            return true;
+        }, &error), "register a guest-callable echo method");
+
+    KernelIpcBridge bridge(runtime, services);
+
+    constexpr std::uint64_t code_base = 0x1000U;
+    constexpr std::uint64_t name_base = 0x2000U;
+    constexpr std::uint64_t request_base = 0x3000U;
+    constexpr std::uint64_t response_base = 0x4000U;
+    constexpr std::uint64_t stack_base = 0x5000U;
+    constexpr std::size_t page_size = 0x1000U;
+    expect(runtime.map_process_region(process, code_base, page_size,
+               core::MemoryPermission::ReadWrite, &error) &&
+           runtime.map_process_region(process, name_base, page_size,
+               core::MemoryPermission::ReadWrite, &error) &&
+           runtime.map_process_region(process, request_base, page_size,
+               core::MemoryPermission::ReadWrite, &error) &&
+           runtime.map_process_region(process, response_base, page_size,
+               core::MemoryPermission::ReadWrite, &error) &&
+           runtime.map_process_region(process, stack_base, page_size,
+               core::MemoryPermission::ReadWrite, &error),
+        "map separate guest code, service name, request, response and stack regions");
+
+    const std::array<std::uint8_t, 4U> service_name{'e','c','h','o'};
+    const auto request = make_request();
+    expect(runtime.write_process_memory(process, name_base, service_name, &error) &&
+           runtime.protect_process_region(process, name_base, page_size,
+               core::MemoryPermission::Read, &error),
+        "write and protect the guest service name");
+    expect(runtime.write_process_memory(process, request_base, request, &error),
+        "write an actual HIPC/CMIF echo request into guest memory");
+
+    const std::array<std::uint32_t, 13U> instructions{
+        0xD2840000U, // MOVZ X0,#0x2000 (service-name pointer)
+        0xD2800081U, // MOVZ X1,#4 (service-name length)
+        0xD4000841U, // SVC #0x42: Lucid ConnectToService
+        0xAA0003E5U, // MOV X5,X0 (keep the returned session handle)
+        0xAA0503E0U, // MOV X0,X5
+        0xD2860001U, // MOVZ X1,#0x3000 (request pointer)
+        0xD2800502U, // MOVZ X2,#40 (request bytes)
+        0xD2880003U, // MOVZ X3,#0x4000 (response pointer)
+        0xD2801004U, // MOVZ X4,#128 (response capacity)
+        0xD4000801U, // SVC #0x40: Lucid SendSyncRequest
+        0xAA0503E0U, // MOV X0,X5
+        0xD4000821U, // SVC #0x41: Lucid CloseSession
+        0x14000000U  // B .
+    };
+    std::array<std::uint8_t, instructions.size() * 4U> code{};
+    for (std::size_t index = 0U; index < instructions.size(); ++index) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte) {
+            code[index * 4U + byte] = static_cast<std::uint8_t>(
+                (instructions[index] >> (byte * 8U)) & 0xFFU);
+        }
+    }
+    expect(runtime.write_process_memory(process, code_base, code, &error) &&
+           runtime.protect_process_region(process, code_base, page_size,
+               core::MemoryPermission::Read | core::MemoryPermission::Execute,
+               &error),
+        "install a read-only executable guest IPC caller");
+
+    std::uint32_t thread = 0U;
+    std::uint32_t scheduled = 0U;
+    expect(runtime.create_thread(process, code_base, stack_base + page_size,
+               10U, 0U, thread, &error) &&
+           runtime.schedule_next(scheduled, &error) && scheduled == thread,
+        "schedule the guest thread that performs the IPC call");
+
+    kernel::ThreadRunReport report{};
+    expect(runtime.run_current(instructions.size(), report, &error),
+        "execute service-open, IPC-send, and session-close SVCs from guest A64 code");
+    kernel::ThreadInfo info{};
+    expect(runtime.get_thread(thread, info) &&
+           report.instructions_executed == instructions.size() &&
+           report.instruction_budget_exhausted &&
+           info.context.x[0] == 0U && info.context.x[1] == 24U &&
+           info.context.system_registers.current_el() == 0U,
+        "return successful guest IPC status and response length to EL0");
+
+    std::array<std::uint8_t, 24U> response{};
+    expect(runtime.read_process_memory(process, response_base, response, &error),
+        "read the CMIF response from guest process memory");
+    expect(response[0] == 0x53U && response[1] == 0x46U &&
+           response[2] == 0x43U && response[3] == 0x4FU &&
+           response[8] == 0U && response[12] == 0x78U &&
+           response[13] == 0x56U && response[14] == 0x34U &&
+           response[15] == 0x12U &&
+           response[16] == 0xDDU && response[17] == 0xCCU &&
+           response[20] == 0x04U,
+        "write the encoded SFCO echo response, token and payload into guest memory");
+    expect(runtime.handle_count() == 0U && services.session_count() == 0U,
+        "close the service session and its process-owned kernel handle from guest code");
+}
+
 } // namespace
 
 int main() {
@@ -349,6 +461,7 @@ int main() {
     test_session_capacity();
     test_handler_failure_is_bounded();
     test_kernel_ipc_bridge();
+    test_guest_ipc_svc_round_trip();
     if (failures != 0) {
         std::cerr << failures << " HIPC/CMIF tests failed.\n";
         return 1;
