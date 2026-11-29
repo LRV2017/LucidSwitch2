@@ -116,6 +116,19 @@ jobs:
           grep -q 'guest A64 code executed through the process scheduler and block cache' build/nro-process-demo.txt
         shell: bash
 
+      - name: Verify guest thread creation and scheduler handoff
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            LUCID_BIN="./build/Release/lucidswitch2.exe"
+          else
+            LUCID_BIN="./build/lucidswitch2"
+          fi
+          "$LUCID_BIN" --guest-thread-demo > build/guest-thread-demo.txt
+          grep -q 'guest SVC created a child with its own entry point' build/guest-thread-demo.txt
+          grep -q 'parent YieldThread handed control to the higher-priority child' build/guest-thread-demo.txt
+          grep -q 'child A64 instructions executed through the process runtime' build/guest-thread-demo.txt
+        shell: bash
+
       - name: Run bounded CPU demo
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
