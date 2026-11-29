@@ -644,6 +644,56 @@ void test_guest_wait_event_blocks_and_retries_svc() {
         "guest waiter retries WaitEvent, closes its event handle, then exits through SVCs");
 }
 
+void test_guest_svc_rejects_truncated_handles() {
+    using namespace lucid;
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t process = 0U;
+    expect(runtime.create_process("guest-handle-width", process, &error),
+        "create process for guest handle-width validation");
+
+    constexpr std::uint64_t code_base = 0x1000U;
+    expect(runtime.map_process_region(process, code_base, 0x1000U,
+               core::MemoryPermission::ReadWriteExecute, &error),
+        "map executable code for guest handle-width test");
+
+    const std::array<std::uint8_t, 8U> program{
+        0x61U,0x0AU,0x00U,0xD4U, // SVC #0x53: WaitEvent.
+        0x21U,0x00U,0x00U,0xD4U  // SVC #0x01: ExitThread.
+    };
+    expect(runtime.write_process_memory(process, code_base, program, &error),
+        "write a guest program that attempts an invalid wide handle");
+
+    std::uint32_t event = 0U;
+    expect(runtime.create_event(process, false, false, event, &error),
+        "create a valid event handle for alias protection testing");
+    const std::uint64_t oversized_handle =
+        0x100000000ULL | static_cast<std::uint64_t>(event);
+
+    std::uint32_t thread = 0U;
+    std::uint32_t scheduled = 0U;
+    expect(runtime.create_thread(process, code_base, 0x8000U, 5U,
+               oversized_handle, thread, &error) &&
+           runtime.schedule_next(scheduled, &error) && scheduled == thread,
+        "start guest code with a 64-bit handle value whose low bits alias a real handle");
+
+    kernel::ThreadRunReport report{};
+    kernel::ThreadInfo info{};
+    expect(runtime.run_current(2U, report, &error) &&
+           runtime.get_thread(thread, info) &&
+           info.state == kernel::ThreadState::Terminated &&
+           report.instructions_executed == 2U &&
+           info.context.x[0] == 1U,
+        "reject the oversized event handle instead of truncating and blocking on it");
+
+    std::uint64_t object_id = 0U;
+    expect(runtime.resolve_handle(process, event,
+               kernel::KernelObjectType::Event, object_id) &&
+           runtime.close_handle(process, event) &&
+           runtime.handle_count() == 0U,
+        "keep the original event capability intact after rejecting the aliased value");
+}
+
 void test_guest_memory_svc_maps_protects_and_unmaps() {
     using namespace lucid;
     kernel::Runtime runtime;
@@ -806,6 +856,7 @@ int main() {
     test_static_elf_loads_into_private_process_and_runs();
     test_guest_svc_abi_executes_inside_process_runtime();
     test_guest_wait_event_blocks_and_retries_svc();
+    test_guest_svc_rejects_truncated_handles();
     test_guest_memory_svc_maps_protects_and_unmaps();
     test_guest_semaphore_and_mutex_svc_operations();
     test_guest_yield_svc_switches_to_ready_thread();
