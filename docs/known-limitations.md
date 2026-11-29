@@ -43,7 +43,7 @@ The guest GPU memory class is bounded host-backed storage, not a hardware memory
 
 ## Phase 8 compatibility research
 
-- The NRO0/NSO0 inspector reads plaintext metadata. A separate restricted NRO runner accepts plaintext NRO0 with a direct entry branch and bounded relative MOD0 relocation support; it does not decompress NRO variants, perform symbol linking, import modules, or provide Horizon services.
+- The NRO0/NSO0 inspector reads plaintext metadata. The restricted standalone NRO runner and new process-owned NRO loader accept plaintext NRO0 with a direct entry branch and bounded relative MOD0 relocation support; neither decompresses NRO variants, performs symbol linking, imports modules, or provides Horizon services.
 - NRO inspection and the restricted NRO runner currently support the classic uncompressed file-offset layout; compressed/extended NRO variants are rejected.
 - A separate bounded NSO loader now decodes flagged LZ4 blocks, verifies flagged SHA-256 segment digests, maps text/rodata/data with execute/read/write permissions, reserves BSS, and can load the image into the private process runtime. It rejects ZBIC/Zstandard-compressed sections and does not perform NSO dynamic relocations, symbol resolution, imports, TLS setup, or Horizon launch configuration. See nso-loader.md.
 - No NCA content archive parser or encrypted content processing is implemented.
@@ -59,9 +59,9 @@ The guest GPU memory class is bounded host-backed storage, not a hardware memory
 - The restricted Phase 9 NRO runner accepts only plaintext, uncompressed NRO0 with a zero flags field. NSO modules use the separate profile in nso-loader.md.
 - The NRO-start branch must be an A64 B-immediate instruction that targets the validated .text segment.
 - MOD0 parsing supports only bounded, symbol-free AArch64 RELATIVE/NONE RELA entries and RELR relative relocations; other relocation types are rejected.
-- The runner uses a fixed 64 KiB stack, bounded guest memory, and a maximum 10,000,000-instruction budget.
+- The new process-runtime loader accepts a caller-supplied image base and maps text RX, rodata R, data RW and BSS RW, copying relocation-prepared BSS bytes into the process address space. It uses a caller-reserved stack and the process memory budget. See [nro-process-loader.md](nro-process-loader.md).
+- The legacy standalone `--run-nro` runner still uses a fixed 64 KiB stack, bounded guest memory, and a maximum 10,000,000-instruction budget with one coarse RWX mapping.
 - The emulated CPU supports only the documented A64 subset. Real homebrew commonly depends on many instructions and services not implemented here.
-- The current implementation uses one coarse RWX guest RAM mapping; it does not yet enforce per-segment text/rodata/data page permissions.
 - No Horizon loader-configuration entries or Horizon-compatible syscall ABI are provided. The private Lucid guest process runtime exposes selected SVCs for process/thread identity, synchronization objects and waits, checked process-memory management, and raw-data-only HIPC/CMIF service calls. Horizon named services, filesystem/content access, input, audio, display, and guest GPU command processing are not integrated.
 - An instruction-budget stop proves only that this small program ran for the requested number of instructions; it is not evidence of game compatibility.
 - Protected NSP/XCI/NCA content and production/title-key decryption are not supported.
