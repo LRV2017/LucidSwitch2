@@ -199,9 +199,10 @@ void test_nro_process_runtime_execution() {
         "execute the loaded NRO's A64 code through the process scheduler and block cache");
 
     std::array<std::uint8_t, 1U> byte{0U};
-    expect(!runtime.read_process_memory(process, info.text_address, byte, &error) ||
-           !runtime.write_process_memory(process, info.text_address, byte, &error),
-        "keep the NRO text segment executable and read-only after loading");
+    expect(runtime.read_process_memory(process, info.text_address, byte, &error),
+        "allow guest reads from the NRO executable segment");
+    expect(!runtime.write_process_memory(process, info.text_address, byte, &error),
+        "keep the NRO text segment read-only after loading");
     expect(runtime.terminate_process(process, &error) &&
            runtime.process_memory_bytes(process) == 0U,
         "release NRO segment, BSS and stack mappings on process termination");
