@@ -1,5 +1,7 @@
 #include "lucid/switch/homebrew_loader.hpp"
+#include "lucid/kernel/runtime.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -118,6 +120,131 @@ bool write_fixture(const std::filesystem::path& path,
     output.write(reinterpret_cast<const char*>(bytes.data()),
                  static_cast<std::streamsize>(bytes.size()));
     return output.good();
+}
+
+void test_nro_memory_loader_permissions_and_unload() {
+    using namespace lucid;
+    core::MemoryBus memory;
+    switchfmt::NroLoadInfo info{};
+    std::string error;
+    const auto image = make_nro();
+    constexpr std::uint64_t image_base = 0x10000000U;
+
+    expect(switchfmt::load_restricted_nro_memory_image(
+               image, memory, image_base, info, &error),
+        "load NRO text and BSS directly into a checked guest memory bus");
+    expect(info.image_base == image_base &&
+           info.entry_point == image_base + 0x80U &&
+           info.text_address == image_base + 0x80U &&
+           info.bss_address == image_base + 0x88U &&
+           info.image_memory_bytes == 0x108U,
+        "report the relocated NRO entry, text and BSS guest addresses");
+
+    std::array<std::uint8_t, 8U> text{};
+    std::array<std::uint8_t, 16U> bss{};
+    expect(memory.read(info.text_address, text, &error) &&
+           text[0] == 0x40U && text[1] == 0x05U &&
+           text[2] == 0x80U && text[3] == 0xD2U &&
+           text[7] == 0x14U,
+        "copy the original NRO A64 instructions to the mapped text segment");
+    expect(memory.read(info.bss_address, bss, &error) &&
+           std::all_of(bss.begin(), bss.end(),
+               [](const std::uint8_t value) { return value == 0U; }),
+        "map NRO BSS as zero-initialized writable process memory");
+    const std::array<std::uint8_t, 1U> byte{0xAAU};
+    expect(!memory.write(info.text_address, byte, &error) &&
+           memory.write(info.bss_address, byte, &error),
+        "enforce read/execute text and writable BSS permissions");
+    expect(switchfmt::unload_restricted_nro_memory_image(memory, info, &error) &&
+           memory.region_count() == 0U && info.mapped_region_count == 0U,
+        "unmap NRO segments and BSS during loader cleanup");
+}
+
+void test_nro_process_runtime_execution() {
+    using namespace lucid;
+    kernel::Runtime runtime;
+    std::uint32_t process = 0U;
+    std::string error;
+    expect(runtime.create_process("nro-process-test", process, &error),
+        "create process for integrated NRO execution");
+
+    constexpr std::uint64_t image_base = 0x10000000U;
+    constexpr std::uint64_t stack_base = 0x80000000U;
+    constexpr std::size_t stack_size = 0x1000U;
+    switchfmt::NroLoadInfo info{};
+    const auto image = make_nro();
+    expect(runtime.load_process_nro(process, image, image_base,
+               stack_base, stack_size, info, &error),
+        "load NRO segments and stack into the process-owned address space");
+    expect(info.entry_point == image_base + 0x80U &&
+           info.stack_pointer == stack_base + stack_size &&
+           runtime.process_memory_bytes(process) == stack_size + info.image_memory_bytes,
+        "account NRO text, BSS and stack against the process memory budget");
+
+    std::uint32_t thread = 0U;
+    std::uint32_t scheduled = 0U;
+    expect(runtime.create_thread(process, info.entry_point,
+               info.stack_pointer, 8U, 0U, thread, &error) &&
+           runtime.schedule_next(scheduled, &error) && scheduled == thread,
+        "schedule the NRO main thread at its validated entry branch target");
+
+    kernel::ThreadRunReport report{};
+    kernel::ThreadInfo thread_info{};
+    expect(runtime.run_current(2U, report, &error) &&
+           runtime.get_thread(thread, thread_info) &&
+           report.instructions_executed == 2U &&
+           thread_info.context.x[0] == 42U &&
+           thread_info.context.program_counter == info.entry_point + 4U &&
+           thread_info.state == kernel::ThreadState::Running,
+        "execute the loaded NRO's A64 code through the process scheduler and block cache");
+
+    std::array<std::uint8_t, 1U> byte{0U};
+    expect(!runtime.read_process_memory(process, info.text_address, byte, &error) ||
+           !runtime.write_process_memory(process, info.text_address, byte, &error),
+        "keep the NRO text segment executable and read-only after loading");
+    expect(runtime.terminate_process(process, &error) &&
+           runtime.process_memory_bytes(process) == 0U,
+        "release NRO segment, BSS and stack mappings on process termination");
+}
+
+void test_nro_process_runtime_relative_relocations() {
+    using namespace lucid;
+    kernel::Runtime runtime;
+    std::uint32_t process = 0U;
+    std::string error;
+    expect(runtime.create_process("nro-relocation-process", process, &error),
+        "create process for integrated NRO relocation execution");
+
+    constexpr std::uint64_t image_base = 0x10000000U;
+    constexpr std::uint64_t stack_base = 0x81000000U;
+    constexpr std::size_t stack_size = 0x1000U;
+    switchfmt::NroLoadInfo info{};
+    const auto image = make_relocated_nro();
+    expect(runtime.load_process_nro(process, image, image_base,
+               stack_base, stack_size, info, &error),
+        "apply MOD0 RELA relative relocation while loading NRO into a process");
+    expect(info.relocations_applied == 1U &&
+           info.entry_point == image_base + 0xA0U &&
+           info.bss_address == image_base + 0x1C0U,
+        "report NRO entry, relocated BSS address and relocation count");
+
+    std::uint32_t thread = 0U;
+    std::uint32_t scheduled = 0U;
+    expect(runtime.create_thread(process, info.entry_point,
+               info.stack_pointer, 8U, 0U, thread, &error) &&
+           runtime.schedule_next(scheduled, &error) && scheduled == thread,
+        "schedule the relocated NRO module inside its process");
+
+    kernel::ThreadRunReport report{};
+    kernel::ThreadInfo thread_info{};
+    expect(runtime.run_current(4U, report, &error) &&
+           runtime.get_thread(thread, thread_info) &&
+           report.instructions_executed == 4U &&
+           thread_info.context.x[0] == image_base + 0xA0U &&
+           thread_info.state == kernel::ThreadState::Running,
+        "execute NRO code that reads the process-base-adjusted RELA pointer from BSS");
+    expect(runtime.terminate_process(process, &error),
+        "clean up the relocated NRO process");
 }
 
 void test_restricted_nro_execution() {
@@ -263,6 +390,9 @@ void test_reject_unsupported_profiles() {
 } // namespace
 
 int main() {
+    test_nro_memory_loader_permissions_and_unload();
+    test_nro_process_runtime_execution();
+    test_nro_process_runtime_relative_relocations();
     test_restricted_nro_execution();
     test_mod0_relative_relocation();
     test_mod0_relr_relative_relocations();
