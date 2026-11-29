@@ -1,4 +1,5 @@
 #include "lucid/ipc/cmif.hpp"
+#include "lucid/ipc/kernel_bridge.hpp"
 
 #include <array>
 #include <cstdint>
@@ -265,6 +266,71 @@ void test_handler_failure_is_bounded() {
            "reject service responses larger than the CMIF payload limit");
 }
 
+
+void test_kernel_ipc_bridge() {
+    using namespace lucid::ipc;
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t first_process = 0U;
+    std::uint32_t second_process = 0U;
+    expect(runtime.create_process("ipc-client-a", first_process, &error) &&
+           runtime.create_process("ipc-client-b", second_process, &error),
+           "create isolated guest processes for kernel IPC tests");
+
+    ServiceManager services;
+    expect(services.register_service("echo", &error),
+           "register a service for kernel IPC integration");
+    expect(services.register_command("echo", 7U,
+        [](std::span<const std::uint8_t> input,
+           std::vector<std::uint8_t>& output,
+           std::uint32_t& result, std::string*) {
+            output.assign(input.begin(), input.end());
+            result = 0U;
+            return true;
+        }, &error), "register a command for kernel IPC integration");
+
+    KernelIpcBridge bridge(runtime, services);
+    std::uint32_t first_handle = 0U;
+    std::uint32_t second_handle = 0U;
+    expect(bridge.connect(first_process, "echo", first_handle, &error),
+           "open a service through the kernel IPC bridge");
+    expect(bridge.connect(second_process, "echo", second_handle, &error) &&
+           first_handle != second_handle,
+           "give each guest process its own kernel session handle");
+    expect(runtime.handle_count() == 2U && services.session_count() == 2U,
+           "track one kernel handle for each service-side session");
+
+    const auto message = make_request();
+    std::vector<std::uint8_t> encoded;
+    expect(bridge.dispatch_message(first_process, first_handle,
+                                   message, encoded, &error),
+           "parse and dispatch a raw HIPC CMIF request through a kernel handle");
+    expect(encoded.size() == 24U &&
+           encoded[0] == 0x53U && encoded[1] == 0x46U &&
+           encoded[2] == 0x43U && encoded[3] == 0x4FU,
+           "return a bounded encoded CMIF response from the integrated path");
+
+    Response response{};
+    ParsedRequest parsed{};
+    expect(parse_raw_cmif_request(message, parsed, &error),
+           "parse a request for process-isolation checks");
+    expect(!bridge.dispatch(second_process, first_handle, parsed,
+                            response, &error),
+           "reject another process using the first process's session handle");
+    expect(!bridge.close(second_process, first_handle, &error),
+           "reject another process closing the first process's session handle");
+
+    expect(bridge.close(first_process, first_handle, &error) &&
+           runtime.handle_count() == 1U && services.session_count() == 1U,
+           "close the service session and matching kernel handle together");
+    expect(!bridge.dispatch_message(first_process, first_handle,
+                                    message, encoded, &error),
+           "reject requests after the kernel session handle is closed");
+    expect(bridge.close(second_process, second_handle, &error) &&
+           runtime.handle_count() == 0U && services.session_count() == 0U,
+           "release all bridge-owned handles and service sessions");
+}
+
 } // namespace
 
 int main() {
@@ -273,6 +339,7 @@ int main() {
     test_process_scoped_sessions();
     test_session_capacity();
     test_handler_failure_is_bounded();
+    test_kernel_ipc_bridge();
     if (failures != 0) {
         std::cerr << failures << " HIPC/CMIF tests failed.\n";
         return 1;
