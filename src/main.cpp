@@ -28,7 +28,7 @@
 #include <vector>
 
 namespace {
-constexpr const char* kVersion = "0.35.0";
+constexpr const char* kVersion = "0.36.0";
 constexpr std::uint64_t kDemoBase = 0x1000U;
 constexpr std::uint64_t kDemoInstructionBudget = 16U;
 constexpr std::uint64_t kDefaultHomebrewBudget = 100000U;
@@ -50,6 +50,7 @@ void print_help() {
         << "  lucidswitch2 --run        Execute a bounded synthetic A64 demo\n"
         << "  lucidswitch2 --gpu-info   Check optional Vulkan device support\n"
         << "  lucidswitch2 --switch2-cpu-demo  Run the Switch 2 eight-core CPU-context demo\n"
+        << "  lucidswitch2 --kernel-svc-demo  Run guest process/thread SVC integration demo\n"
         << "  lucidswitch2 --graphics-demo [--window] [--vulkan]  Render an original test scene\n"
         << "  lucidswitch2 --create-homebrew-sample <output.lxp>\n"
         << "  lucidswitch2 --inspect-homebrew <program.lxp>\n"
@@ -696,6 +697,99 @@ int run_homebrew(const std::filesystem::path& path,
     return 0;
 }
 
+
+int run_guest_kernel_svc_demo() {
+    using namespace lucid;
+    constexpr std::uint64_t code_base = 0x10000U;
+    constexpr std::uint64_t stack_base = 0x20000U;
+    constexpr std::size_t page_size = 0x1000U;
+
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t process = 0U;
+    if (!runtime.create_process("lucid-guest-svc-demo", process, &error)) {
+        std::cerr << "Could not create guest SVC demo process: " << error << "\n";
+        return 1;
+    }
+
+    const auto cleanup = [&runtime, process]() {
+        std::string ignored;
+        (void)runtime.terminate_process(process, &ignored);
+    };
+    if (!runtime.map_process_region(process, code_base, page_size,
+            core::MemoryPermission::ReadWrite, &error) ||
+        !runtime.map_process_region(process, stack_base, page_size,
+            core::MemoryPermission::ReadWrite, &error)) {
+        std::cerr << "Could not map guest process memory: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+
+    // SVC #2 -> X0=process ID; MOV X1,X0; SVC #3 -> X0=thread ID;
+    // MOV X2,X0; SVC #0x1E -> X0=virtual ticks; B .
+    constexpr std::array<std::uint32_t, 6U> words{
+        0xD4000041U, 0xAA0003E1U, 0xD4000061U,
+        0xAA0003E2U, 0xD40003C1U, 0x14000000U
+    };
+    std::array<std::uint8_t, words.size() * 4U> code{};
+    for (std::size_t index = 0U; index < words.size(); ++index) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte) {
+            code[index * 4U + byte] = static_cast<std::uint8_t>(
+                (words[index] >> (byte * 8U)) & 0xFFU);
+        }
+    }
+    if (!runtime.write_process_memory(process, code_base, code, &error) ||
+        !runtime.protect_process_region(process, code_base, page_size,
+            core::MemoryPermission::Read | core::MemoryPermission::Execute,
+            &error)) {
+        std::cerr << "Could not prepare guest SVC test code: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+
+    std::uint32_t thread = 0U;
+    std::uint32_t scheduled = 0U;
+    if (!runtime.create_thread(process, code_base, stack_base + page_size,
+            16U, 0U, thread, &error) ||
+        !runtime.schedule_next(scheduled, &error) || scheduled != thread) {
+        std::cerr << "Could not schedule guest SVC demo thread: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+
+    kernel::ThreadRunReport report{};
+    if (!runtime.run_current(words.size(), report, &error)) {
+        std::cerr << "Guest SVC execution failed: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+    kernel::ThreadInfo info{};
+    const bool valid = runtime.get_thread(thread, info) &&
+        report.instructions_executed == words.size() &&
+        report.instruction_budget_exhausted &&
+        info.context.x[0] == words.size() - 1U &&
+        info.context.x[1] == process &&
+        info.context.x[2] == thread &&
+        info.state == kernel::ThreadState::Running;
+    if (!valid) {
+        std::cerr << "Guest SVC demo produced an unexpected CPU or scheduler state.\n";
+        cleanup();
+        return 1;
+    }
+
+    std::cout << "Guest process execution + Lucid SVC integration\n"
+              << "  Process ID (X1): " << info.context.x[1] << "\n"
+              << "  Thread ID  (X2): " << info.context.x[2] << "\n"
+              << "  Virtual tick(X0): " << info.context.x[0] << "\n"
+              << "  Instructions retired: " << report.instructions_executed << "\n"
+              << "[PASS] guest SVC enters the kernel runtime and returns to EL0\n"
+              << "[PASS] process and thread identity queries use the scheduled guest context\n"
+              << "[PASS] virtual ticks advance from retired guest instructions\n"
+              << "ABI note: this is Lucid's private test ABI, not Horizon OS or Switch compatibility.\n";
+    cleanup();
+    return 0;
+}
+
 void wait_for_menu_enter() {
     std::cout << "\nPress Enter to return to the launcher...";
     std::string ignored;
@@ -720,6 +814,7 @@ int run_interactive_menu() {
                   << "  4. Check GPU/Vulkan support\n"
                   << "  5. Show Switch and Switch 2 compatibility status\n"
                   << "  6. Create and run the built-in homebrew test program\n"
+                  << "  7. Run guest process/thread SVC integration demo\n"
                   << "  0. Exit\n"
                   << "\nSelect an option: " << std::flush;
 
@@ -746,8 +841,10 @@ int run_interactive_menu() {
         } else if (choice == "6") {
             result = create_homebrew_sample(sample_path);
             if (result == 0) result = run_homebrew(sample_path, 3U);
+        } else if (choice == "7") {
+            result = run_guest_kernel_svc_demo();
         } else {
-            std::cout << "Unknown selection. Enter a number from 0 to 6.\n";
+            std::cout << "Unknown selection. Enter a number from 0 to 7.\n";
             continue;
         }
 
@@ -778,6 +875,7 @@ int main(int argc, char* argv[]) {
     if (command == "--run") return run_synthetic_demo(false);
     if (command == "--gpu-info") return run_gpu_info();
     if (command == "--switch2-cpu-demo") return run_switch2_cpu_demo();
+    if (command == "--kernel-svc-demo") return run_guest_kernel_svc_demo();
     if (command == "--graphics-demo") {
         bool use_window = false;
         bool force_vulkan = false;
