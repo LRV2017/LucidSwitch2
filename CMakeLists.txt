@@ -49,6 +49,7 @@ add_library(lucid_core
     src/gpu/window_presenter.cpp
     src/homebrew/package.cpp
     src/switch/executable.cpp
+    src/switch/nso_loader.cpp
     src/switch/compatibility.cpp
     src/switch2/cpu_cluster.cpp
     src/switch2/homebrew_elf_loader.cpp
@@ -149,6 +150,7 @@ if(LUCID_BUILD_TESTS)
         lucid_gpu_tests
         lucid_homebrew_tests
         lucid_switch_format_tests
+        lucid_nso_loader_tests
         lucid_compatibility_tests
         lucid_nro_loader_tests
         lucid_nsp_package_tests
@@ -167,6 +169,7 @@ if(LUCID_BUILD_TESTS)
     add_executable(lucid_gpu_tests tests/test_gpu.cpp)
     add_executable(lucid_homebrew_tests tests/test_homebrew.cpp)
     add_executable(lucid_switch_format_tests tests/test_switch_formats.cpp)
+    add_executable(lucid_nso_loader_tests tests/test_nso_loader.cpp)
     add_executable(lucid_compatibility_tests tests/test_compatibility.cpp)
     add_executable(lucid_nro_loader_tests tests/test_nro_loader.cpp)
     add_executable(lucid_nsp_package_tests tests/test_nsp_package.cpp)
@@ -195,6 +198,7 @@ if(LUCID_BUILD_TESTS)
     add_test(NAME lucid_gpu_tests COMMAND lucid_gpu_tests)
     add_test(NAME lucid_homebrew_tests COMMAND lucid_homebrew_tests)
     add_test(NAME lucid_switch_format_tests COMMAND lucid_switch_format_tests)
+    add_test(NAME lucid_nso_loader_tests COMMAND lucid_nso_loader_tests)
     add_test(NAME lucid_compatibility_tests COMMAND lucid_compatibility_tests)
     add_test(NAME lucid_nro_loader_tests COMMAND lucid_nro_loader_tests)
     add_test(NAME lucid_nsp_package_tests COMMAND lucid_nsp_package_tests)
