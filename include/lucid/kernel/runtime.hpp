@@ -12,6 +12,14 @@
 
 namespace lucid::kernel {
 
+// Private, documented Lucid test ABI. These SVC numbers are NOT Horizon ABI numbers.
+inline constexpr std::uint16_t SvcExitThread = 0x01U;
+inline constexpr std::uint16_t SvcGetProcessId = 0x02U;
+inline constexpr std::uint16_t SvcGetThreadId = 0x03U;
+inline constexpr std::uint16_t SvcYieldThread = 0x04U;
+inline constexpr std::uint16_t SvcGetCurrentProcessorNumber = 0x10U;
+inline constexpr std::uint16_t SvcGetSystemTick = 0x1EU;
+
 inline constexpr std::size_t MaximumProcesses = 64U;
 inline constexpr std::size_t MaximumThreads = 256U;
 inline constexpr std::size_t MaximumHandles = 4096U;
@@ -157,6 +165,10 @@ public:
         std::string* error = nullptr);
 
 private:
+    [[nodiscard]] bool run_thread_with_services(
+        ThreadInfo& thread, core::MemoryBus& memory,
+        cpu::A64BlockCache& cache, std::uint64_t instruction_budget,
+        ThreadRunReport& report, std::string* error);
     [[nodiscard]] bool process_is_active(std::uint32_t id) const noexcept;
     [[nodiscard]] bool enqueue_ready(ThreadInfo& thread, std::string* error);
     [[nodiscard]] bool dispatch_ready(std::uint32_t& thread_id);
@@ -196,6 +208,7 @@ private:
     std::uint32_t current_thread_id_{};
     std::uint64_t next_ready_order_{1U};
     std::uint64_t next_sync_object_id_{0x8000000000000001ULL};
+    std::uint64_t guest_tick_counter_{};
 };
 
 } // namespace lucid::kernel
