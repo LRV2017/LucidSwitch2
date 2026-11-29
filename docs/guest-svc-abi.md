@@ -52,6 +52,7 @@ process's `MemoryBus`; service code is not handed raw host pointers.
 | `0x60` | `MapMemory` | `X0` base, `X1` size, `X2` permission bits (R=1, W=2, X=4) | Maps memory in the calling process. `X0` returns 0 on success, 1 on failure. Writable-executable mappings are rejected. |
 | `0x61` | `UnmapMemory` | `X0` base, `X1` size | Unmaps a process-owned region. `X0` returns 0 on success, 1 on failure. |
 | `0x62` | `ProtectMemory` | `X0` base, `X1` size, `X2` permission bits (R=1, W=2, X=4) | Changes permissions for a mapped region. `X0` returns 0 on success, 1 on failure. Writable-executable permissions are rejected. |
+| `0x70` | `CreateThread` | `X0` entry PC, `X1` argument, `X2` stack pointer, `X3` priority (0-63) | Creates a ready thread in the calling process. The entry must be executable, the stack pointer 16-byte aligned with a writable byte below its top, and the priority in range. `X0` returns the new thread ID (or 0); `X1` returns status. The scheduler runs it after a yield or when the current thread exits.
 
 The numeric values for `0x10` and `0x1E` preserve the two calls already
 exposed by the single-session emulator. The additional calls are Lucid-private
@@ -104,7 +105,7 @@ without arguments. Guest event-wait and process-memory SVCs are covered by the
 
 This is a narrow guest-kernel and IPC execution slice, not a general OS ABI.
 It does not implement Horizon-compatible syscall numbers, TLS command buffers,
-thread creation or process creation from guest code, wait-all/timeouts,
+process creation from guest code, wait-all/timeouts,
 priority inheritance, HIPC descriptors or domain objects, a broad set of
 named Horizon services, filesystem/content services, console audio/input, or
 guest GPU/display services. The current echo service is a host-registered test
