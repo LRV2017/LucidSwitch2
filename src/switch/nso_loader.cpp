@@ -469,7 +469,7 @@ bool NsoLoader::load(
 }
 
 bool NsoLoader::unload(
-    core::MemoryBus& memory, NsoLoadInfo& info, std::string* error) const noexcept {
+    core::MemoryBus& memory, NsoLoadInfo& info, std::string* error) const {
     bool success = true;
     for (std::size_t index = info.mapped_region_count; index > 0U; --index) {
         const auto& region = info.mapped_regions[index - 1U];
