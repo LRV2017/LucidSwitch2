@@ -3,6 +3,7 @@
 #include "lucid/cpu/block_cache.hpp"
 #include "lucid/switch2/homebrew_elf_loader.hpp"
 #include "lucid/switch/nso_loader.hpp"
+#include "lucid/switch/homebrew_loader.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -131,6 +132,10 @@ public:
         std::uint64_t entry_offset, std::uint64_t stack_base,
         std::size_t stack_size, switchfmt::NsoLoadInfo& info,
         std::string* error = nullptr);
+    [[nodiscard]] bool load_process_nro(std::uint32_t process_id,
+        std::span<const std::uint8_t> image, std::uint64_t image_base,
+        std::uint64_t stack_base, std::size_t stack_size,
+        switchfmt::NroLoadInfo& info, std::string* error = nullptr);
     [[nodiscard]] bool run_current(std::uint64_t instruction_budget,
         ThreadRunReport& report, std::string* error = nullptr);
     [[nodiscard]] bool block_current(
