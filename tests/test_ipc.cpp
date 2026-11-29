@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -135,11 +136,143 @@ void test_service_dispatch_and_response() {
     expect(!manager.dispatch("echo", request, response, &error),
            "reject dispatch to an unregistered method");
 }
+
+void test_process_scoped_sessions() {
+    using namespace lucid::ipc;
+    ServiceManager manager;
+    std::string error;
+    expect(manager.register_service("echo", &error),
+           "register a service for session testing");
+    expect(manager.register_command("echo", 7U,
+        [](std::span<const std::uint8_t> input,
+           std::vector<std::uint8_t>& output,
+           std::uint32_t& result, std::string*) {
+            output.assign(input.begin(), input.end());
+            result = 0U;
+            return true;
+        }, &error), "register the session test command");
+
+    SessionId session = 0U;
+    expect(!manager.open_session("echo", 0U, session, &error),
+           "reject sessions without a valid guest process owner");
+    expect(!manager.open_session("missing", 41U, session, &error),
+           "reject opening a session to an unknown service");
+    expect(manager.open_session("echo", 41U, session, &error) && session != 0U,
+           "open a process-owned service session");
+
+    SessionInfo info{};
+    expect(manager.get_session(41U, session, info) &&
+           info.id == session && info.owner_process == 41U &&
+           info.service_name == "echo",
+           "inspect a session only through its owning process");
+    expect(!manager.get_session(42U, session, info),
+           "prevent another process from inspecting a session");
+    expect(!manager.unregister_service("echo", &error),
+           "keep a service registered while sessions are active");
+
+    const auto message = make_request();
+    ParsedRequest request{};
+    Response response{};
+    expect(parse_raw_cmif_request(message, request, &error),
+           "parse a request for session dispatch");
+    expect(!manager.dispatch(42U, session, request, response, &error),
+           "prevent cross-process use of a session");
+    expect(manager.dispatch(41U, session, request, response, &error) &&
+           response.token == request.token &&
+           response.payload.size() == request.payload.size(),
+           "dispatch a CMIF command through an owned session");
+
+    expect(!manager.close_session(42U, session, &error),
+           "prevent cross-process session closure");
+    expect(manager.close_session(41U, session, &error) &&
+           manager.session_count() == 0U,
+           "close a session and release its bounded slot");
+    expect(!manager.dispatch(41U, session, request, response, &error),
+           "reject dispatch through a closed session");
+    expect(!manager.close_session(41U, session, &error),
+           "reject closing the same session twice");
+    expect(manager.unregister_service("echo", &error),
+           "unregister a service after its sessions are closed");
+}
+
+void test_session_capacity() {
+    using namespace lucid::ipc;
+    ServiceManager manager;
+    std::string error;
+    expect(manager.register_service("echo", &error),
+           "register a service for capacity testing");
+
+    std::vector<SessionId> sessions;
+    sessions.reserve(MaximumSessions);
+    bool all_opened = true;
+    for (std::size_t index = 0U; index < MaximumSessions; ++index) {
+        SessionId id = 0U;
+        if (!manager.open_session("echo", 99U, id, &error)) {
+            all_opened = false;
+            break;
+        }
+        sessions.push_back(id);
+    }
+    expect(all_opened && sessions.size() == MaximumSessions &&
+           manager.session_count() == MaximumSessions,
+           "allow sessions up to the documented global limit");
+
+    SessionId overflow_id = 0U;
+    expect(!manager.open_session("echo", 99U, overflow_id, &error),
+           "reject a session beyond the global resource limit");
+
+    for (const SessionId id : sessions)
+        (void)manager.close_session(99U, id, nullptr);
+    expect(manager.session_count() == 0U,
+           "reclaim all session slots after clients close them");
+}
+
+void test_handler_failure_is_bounded() {
+    using namespace lucid::ipc;
+    ServiceManager manager;
+    std::string error;
+    expect(manager.register_service("fault", &error),
+           "register a service for handler-boundary tests");
+    expect(manager.register_command("fault", 1U,
+        [](std::span<const std::uint8_t>,
+           std::vector<std::uint8_t>&,
+           std::uint32_t&, std::string*) -> bool {
+            throw std::runtime_error("synthetic handler failure");
+        }, &error), "register a command that throws");
+
+    ParsedRequest request{};
+    request.type = CommandType::Request;
+    request.version = 0U;
+    request.method_id = 1U;
+    Response response{};
+    response.token = 0xCAFEBABEU;
+    expect(!manager.dispatch("fault", request, response, &error) &&
+           error == "synthetic handler failure",
+           "contain service-handler exceptions at the dispatch boundary");
+    expect(response.token == 0xCAFEBABEU,
+           "leave the caller response unchanged after handler failure");
+
+    expect(manager.register_command("fault", 2U,
+        [](std::span<const std::uint8_t>,
+           std::vector<std::uint8_t>& output,
+           std::uint32_t&, std::string*) {
+            output.resize(MaximumCmifPayloadSize + 1U);
+            return true;
+        }, &error), "register a response-size boundary test");
+    request.method_id = 2U;
+    expect(!manager.dispatch("fault", request, response, &error) &&
+           error.find("1 MiB safety limit") != std::string::npos,
+           "reject service responses larger than the CMIF payload limit");
+}
+
 } // namespace
 
 int main() {
     test_parse_and_validate();
     test_service_dispatch_and_response();
+    test_process_scoped_sessions();
+    test_session_capacity();
+    test_handler_failure_is_bounded();
     if (failures != 0) {
         std::cerr << failures << " HIPC/CMIF tests failed.\n";
         return 1;
