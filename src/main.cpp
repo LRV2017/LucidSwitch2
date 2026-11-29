@@ -56,6 +56,7 @@ void print_help() {
         << "  lucidswitch2 --guest-ipc-demo  Run a guest HIPC/CMIF round-trip demo\n"
         << "  lucidswitch2 --nso-loader-demo  Load and execute a synthetic NSO module\n"
         << "  lucidswitch2 --nro-process-demo  Load and execute a synthetic NRO in the process runtime\n"
+        << "  lucidswitch2 --guest-thread-demo  Run guest CreateThread and scheduler handoff\n"
         << "  lucidswitch2 --graphics-demo [--window] [--vulkan]  Render an original test scene\n"
         << "  lucidswitch2 --create-homebrew-sample <output.lxp>\n"
         << "  lucidswitch2 --inspect-homebrew <program.lxp>\n"
@@ -1048,6 +1049,130 @@ int run_nro_process_demo() {
     return 0;
 }
 
+int run_guest_thread_demo() {
+    using namespace lucid;
+    constexpr std::uint64_t parent_code = 0x1000U;
+    constexpr std::uint64_t child_code = 0x2000U;
+    constexpr std::uint64_t parent_stack = 0x3000U;
+    constexpr std::uint64_t child_stack = 0x4000U;
+    constexpr std::size_t page_size = 0x1000U;
+
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t process = 0U;
+    if (!runtime.create_process("lucid-guest-thread-demo", process, &error)) {
+        std::cerr << "Could not create guest thread demo process: " << error << "\n";
+        return 1;
+    }
+    const auto cleanup = [&runtime, process]() {
+        std::string ignored;
+        (void)runtime.terminate_process(process, &ignored);
+    };
+    if (!runtime.map_process_region(process, parent_code, page_size,
+            core::MemoryPermission::ReadWrite, &error) ||
+        !runtime.map_process_region(process, child_code, page_size,
+            core::MemoryPermission::ReadWrite, &error) ||
+        !runtime.map_process_region(process, parent_stack, page_size,
+            core::MemoryPermission::ReadWrite, &error) ||
+        !runtime.map_process_region(process, child_stack, page_size,
+            core::MemoryPermission::ReadWrite, &error)) {
+        std::cerr << "Could not map guest thread demo memory: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+
+    constexpr std::array<std::uint32_t, 7U> parent_words{
+        0xD2840000U, // MOVZ X0,#0x2000: child entry.
+        0xD2800541U, // MOVZ X1,#42: child argument.
+        0xD28A0002U, // MOVZ X2,#0x5000: child stack top.
+        0xD2800023U, // MOVZ X3,#1: child priority.
+        0xD4000E01U, // SVC #0x70: Lucid CreateThread.
+        0xAA0003E5U, // MOV X5,X0: preserve child ID.
+        0xD4000081U  // SVC #0x04: YieldThread.
+    };
+    constexpr std::array<std::uint32_t, 2U> child_words{
+        0x91000400U, // ADD X0,X0,#1.
+        0x14000000U  // B .
+    };
+    const auto encode_words = [](const auto& words) {
+        std::vector<std::uint8_t> bytes(words.size() * 4U);
+        for (std::size_t index = 0U; index < words.size(); ++index) {
+            for (std::size_t byte = 0U; byte < 4U; ++byte) {
+                bytes[index * 4U + byte] = static_cast<std::uint8_t>(
+                    (words[index] >> (byte * 8U)) & 0xFFU);
+            }
+        }
+        return bytes;
+    };
+    const auto parent_bytes = encode_words(parent_words);
+    const auto child_bytes = encode_words(child_words);
+    if (!runtime.write_process_memory(process, parent_code, parent_bytes, &error) ||
+        !runtime.write_process_memory(process, child_code, child_bytes, &error) ||
+        !runtime.protect_process_region(process, parent_code, page_size,
+            core::MemoryPermission::Read | core::MemoryPermission::Execute, &error) ||
+        !runtime.protect_process_region(process, child_code, page_size,
+            core::MemoryPermission::Read | core::MemoryPermission::Execute, &error)) {
+        std::cerr << "Could not prepare guest thread demo code: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+
+    std::uint32_t parent_thread = 0U;
+    std::uint32_t scheduled = 0U;
+    if (!runtime.create_thread(process, parent_code, parent_stack + page_size,
+            5U, 0U, parent_thread, &error) ||
+        !runtime.schedule_next(scheduled, &error) || scheduled != parent_thread) {
+        std::cerr << "Could not schedule guest thread demo parent: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+
+    kernel::ThreadRunReport parent_report{};
+    kernel::ThreadInfo parent_info{};
+    if (!runtime.run_current(parent_words.size(), parent_report, &error) ||
+        !runtime.get_thread(parent_thread, parent_info)) {
+        std::cerr << "Guest CreateThread/YieldThread failed: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+    const std::uint32_t child_thread =
+        static_cast<std::uint32_t>(parent_info.context.x[5]);
+    kernel::ThreadInfo child_info{};
+    kernel::ThreadRunReport child_report{};
+    const bool ran_child = child_thread != 0U &&
+        runtime.current_thread_id() == child_thread &&
+        runtime.get_thread(child_thread, child_info) &&
+        runtime.run_current(child_words.size(), child_report, &error) &&
+        runtime.get_thread(child_thread, child_info);
+    const bool valid = ran_child &&
+        parent_info.state == kernel::ThreadState::Ready &&
+        child_info.state == kernel::ThreadState::Running &&
+        child_info.context.sp == child_stack + page_size &&
+        child_info.context.x[0] == 43U &&
+        child_report.instructions_executed == child_words.size();
+    if (!valid) {
+        std::cerr << "Guest child thread did not execute as expected";
+        if (!error.empty()) std::cerr << ": " << error;
+        std::cerr << "\n";
+        cleanup();
+        return 1;
+    }
+
+    std::cout << "Guest CreateThread + scheduler handoff\n"
+              << "  Process ID: " << process << "\n"
+              << "  Parent thread ID: " << parent_thread << "\n"
+              << "  Child thread ID: " << child_thread << "\n"
+              << "  Child argument result (X0): " << child_info.context.x[0] << "\n"
+              << "  Parent instructions: " << parent_report.instructions_executed << "\n"
+              << "  Child instructions: " << child_report.instructions_executed << "\n"
+              << "[PASS] guest SVC created a child with its own entry point, stack, argument and priority\n"
+              << "[PASS] parent YieldThread handed control to the higher-priority child\n"
+              << "[PASS] child A64 instructions executed through the process runtime\n"
+              << "ABI note: Lucid-private guest thread ABI; not Horizon thread creation compatibility.\n";
+    cleanup();
+    return 0;
+}
+
 int run_guest_kernel_svc_demo() {
     using namespace lucid;
     constexpr std::uint64_t code_base = 0x10000U;
@@ -1168,6 +1293,7 @@ int run_interactive_menu() {
                   << "  8. Run guest HIPC/CMIF IPC round-trip demo\n"
                   << "  9. Load and execute the synthetic NSO module\n"
                   << "  10. Load an NRO into the guest process runtime\n"
+                  << "  11. Run guest thread creation and scheduling demo\n"
                   << "  0. Exit\n"
                   << "\nSelect an option: " << std::flush;
 
@@ -1202,8 +1328,10 @@ int run_interactive_menu() {
             result = run_nso_loader_demo();
         } else if (choice == "10") {
             result = run_nro_process_demo();
+        } else if (choice == "11") {
+            result = run_guest_thread_demo();
         } else {
-            std::cout << "Unknown selection. Enter a number from 0 to 10.\n";
+            std::cout << "Unknown selection. Enter a number from 0 to 11.\n";
             continue;
         }
 
@@ -1238,6 +1366,7 @@ int main(int argc, char* argv[]) {
     if (command == "--guest-ipc-demo") return run_guest_ipc_demo();
     if (command == "--nso-loader-demo") return run_nso_loader_demo();
     if (command == "--nro-process-demo") return run_nro_process_demo();
+    if (command == "--guest-thread-demo") return run_guest_thread_demo();
     if (command == "--graphics-demo") {
         bool use_window = false;
         bool force_vulkan = false;
