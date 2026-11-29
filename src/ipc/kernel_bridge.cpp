@@ -14,7 +14,18 @@ void set_error(std::string* error, const std::string_view message) {
 
 KernelIpcBridge::KernelIpcBridge(
     kernel::Runtime& runtime, ServiceManager& services) noexcept
-    : runtime_(runtime), services_(services) {}
+    : runtime_(runtime), services_(services) {
+    runtime_.attach_ipc_bridge(this);
+}
+
+KernelIpcBridge::~KernelIpcBridge() {
+    runtime_.detach_ipc_bridge(this);
+}
+
+std::size_t KernelIpcBridge::close_process_sessions(
+    const std::uint32_t process_id) noexcept {
+    return services_.close_process_sessions(process_id);
+}
 
 bool KernelIpcBridge::connect(
     const std::uint32_t process_id, const std::string_view service_name,
@@ -63,7 +74,7 @@ bool KernelIpcBridge::terminate_process(
 
     // Runtime termination drops process-owned kernel handles. Close the
     // service-side sessions first so neither half of the IPC capability leaks.
-    (void)services_.close_process_sessions(process_id);
+    (void)close_process_sessions(process_id);
     return runtime_.terminate_process(process_id, error);
 }
 
