@@ -218,6 +218,13 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                 bool handled = true;
                 bool should_block = false;
                 std::uint64_t blocked_wait_key = 0U;
+                const auto decode_guest_handle = [](const std::uint64_t raw,
+                    std::uint32_t& handle) {
+                    if (raw > std::numeric_limits<std::uint32_t>::max())
+                        return false;
+                    handle = static_cast<std::uint32_t>(raw);
+                    return true;
+                };
                 switch (svc_number) {
                 case SvcGetProcessId:
                     thread.context.x[0] = thread.process_id;
@@ -265,8 +272,9 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                     constexpr std::uint64_t MaximumGuestMessage =
                         static_cast<std::uint64_t>(
                             ipc::MaximumCmifPayloadSize) + 64U;
-                    const std::uint32_t session_handle =
-                        static_cast<std::uint32_t>(thread.context.x[0]);
+                    std::uint32_t session_handle = 0U;
+                    const bool valid_session_handle =
+                        decode_guest_handle(thread.context.x[0], session_handle);
                     const std::uint64_t request_address = thread.context.x[1];
                     const std::uint64_t request_size = thread.context.x[2];
                     const std::uint64_t response_address = thread.context.x[3];
@@ -274,8 +282,8 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                     std::uint64_t result_code = 1U;
                     std::uint64_t response_size = 0U;
 
-                    if (ipc_bridge_ != nullptr && request_size > 0U &&
-                        request_size <= MaximumGuestMessage &&
+                    if (valid_session_handle && ipc_bridge_ != nullptr &&
+                        request_size > 0U && request_size <= MaximumGuestMessage &&
                         request_size <= static_cast<std::uint64_t>(
                             std::numeric_limits<std::size_t>::max()) &&
                         response_capacity <= static_cast<std::uint64_t>(
@@ -315,9 +323,11 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                 }
                 case SvcCloseSession: {
                     std::string bridge_error;
-                    const bool closed = ipc_bridge_ != nullptr &&
-                        ipc_bridge_->close(thread.process_id,
-                            static_cast<std::uint32_t>(thread.context.x[0]),
+                    std::uint32_t session_handle = 0U;
+                    const bool closed =
+                        decode_guest_handle(thread.context.x[0], session_handle) &&
+                        ipc_bridge_ != nullptr &&
+                        ipc_bridge_->close(thread.process_id, session_handle,
                             &bridge_error);
                     thread.context.x[0] = closed ? 0U : 1U;
                     break;
@@ -334,23 +344,28 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                 }
                 case SvcSignalEvent: {
                     std::string sync_error;
-                    const bool signaled = signal_event(thread.process_id,
-                        static_cast<std::uint32_t>(thread.context.x[0]),
-                        &sync_error);
+                    std::uint32_t handle = 0U;
+                    const bool signaled =
+                        decode_guest_handle(thread.context.x[0], handle) &&
+                        signal_event(thread.process_id, handle, &sync_error);
                     thread.context.x[0] = signaled ? 0U : 1U;
                     break;
                 }
                 case SvcClearEvent: {
                     std::string sync_error;
-                    const bool cleared = clear_event(thread.process_id,
-                        static_cast<std::uint32_t>(thread.context.x[0]),
-                        &sync_error);
+                    std::uint32_t handle = 0U;
+                    const bool cleared =
+                        decode_guest_handle(thread.context.x[0], handle) &&
+                        clear_event(thread.process_id, handle, &sync_error);
                     thread.context.x[0] = cleared ? 0U : 1U;
                     break;
                 }
                 case SvcWaitEvent: {
-                    const auto handle =
-                        static_cast<std::uint32_t>(thread.context.x[0]);
+                    std::uint32_t handle = 0U;
+                    if (!decode_guest_handle(thread.context.x[0], handle)) {
+                        thread.context.x[0] = 1U;
+                        break;
+                    }
                     bool signaled = false;
                     std::string sync_error;
                     if (!try_wait_event(thread.process_id, handle,
@@ -373,12 +388,18 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                 case SvcCreateSemaphore: {
                     std::uint32_t handle = 0U;
                     std::string sync_error;
+                    const bool counts_fit =
+                        thread.context.x[0] <=
+                            std::numeric_limits<std::uint32_t>::max() &&
+                        thread.context.x[1] <=
+                            std::numeric_limits<std::uint32_t>::max();
                     const auto initial_count =
                         static_cast<std::uint32_t>(thread.context.x[0]);
                     const auto maximum_count =
                         static_cast<std::uint32_t>(thread.context.x[1]);
-                    const bool created = create_semaphore(thread.process_id,
-                        initial_count, maximum_count, handle, &sync_error);
+                    const bool created = counts_fit &&
+                        create_semaphore(thread.process_id,
+                            initial_count, maximum_count, handle, &sync_error);
                     thread.context.x[0] = created ? handle : 0U;
                     thread.context.x[1] = created ? 0U : 1U;
                     break;
@@ -386,17 +407,24 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                 case SvcReleaseSemaphore: {
                     std::uint32_t previous_count = 0U;
                     std::string sync_error;
-                    const bool released = release_semaphore(thread.process_id,
-                        static_cast<std::uint32_t>(thread.context.x[0]),
-                        static_cast<std::uint32_t>(thread.context.x[1]),
-                        previous_count, &sync_error);
+                    std::uint32_t handle = 0U;
+                    const bool released =
+                        decode_guest_handle(thread.context.x[0], handle) &&
+                        thread.context.x[1] <=
+                            std::numeric_limits<std::uint32_t>::max() &&
+                        release_semaphore(thread.process_id, handle,
+                            static_cast<std::uint32_t>(thread.context.x[1]),
+                            previous_count, &sync_error);
                     thread.context.x[0] = released ? previous_count : 0U;
                     thread.context.x[1] = released ? 0U : 1U;
                     break;
                 }
                 case SvcWaitSemaphore: {
-                    const auto handle =
-                        static_cast<std::uint32_t>(thread.context.x[0]);
+                    std::uint32_t handle = 0U;
+                    if (!decode_guest_handle(thread.context.x[0], handle)) {
+                        thread.context.x[0] = 1U;
+                        break;
+                    }
                     bool acquired = false;
                     std::string sync_error;
                     if (!try_wait_semaphore(thread.process_id, handle,
@@ -426,8 +454,11 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                     break;
                 }
                 case SvcLockMutex: {
-                    const auto handle =
-                        static_cast<std::uint32_t>(thread.context.x[0]);
+                    std::uint32_t handle = 0U;
+                    if (!decode_guest_handle(thread.context.x[0], handle)) {
+                        thread.context.x[0] = 1U;
+                        break;
+                    }
                     bool acquired = false;
                     std::string sync_error;
                     if (!try_lock_mutex(thread.process_id, handle, thread.id,
@@ -449,18 +480,19 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                 }
                 case SvcUnlockMutex: {
                     std::string sync_error;
-                    const bool unlocked = unlock_mutex(thread.process_id,
-                        static_cast<std::uint32_t>(thread.context.x[0]),
-                        thread.id, &sync_error);
+                    std::uint32_t handle = 0U;
+                    const bool unlocked =
+                        decode_guest_handle(thread.context.x[0], handle) &&
+                        unlock_mutex(thread.process_id, handle,
+                            thread.id, &sync_error);
                     thread.context.x[0] = unlocked ? 0U : 1U;
                     break;
                 }
                 case SvcCloseSyncHandle: {
-                    const std::uint64_t raw_handle = thread.context.x[0];
+                    std::uint32_t handle = 0U;
                     std::uint64_t object_id = 0U;
                     bool is_sync_handle = false;
-                    if (raw_handle <= std::numeric_limits<std::uint32_t>::max()) {
-                        const auto handle = static_cast<std::uint32_t>(raw_handle);
+                    if (decode_guest_handle(thread.context.x[0], handle)) {
                         is_sync_handle =
                             resolve_handle(thread.process_id, handle,
                                 KernelObjectType::Event, object_id) ||
@@ -470,8 +502,7 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                                 KernelObjectType::Mutex, object_id);
                     }
                     const bool closed = is_sync_handle &&
-                        close_handle(thread.process_id,
-                            static_cast<std::uint32_t>(raw_handle));
+                        close_handle(thread.process_id, handle);
                     thread.context.x[0] = closed ? 0U : 1U;
                     break;
                 }
