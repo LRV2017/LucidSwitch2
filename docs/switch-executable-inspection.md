@@ -29,7 +29,7 @@ The inspector accepts the classic plaintext, uncompressed file-offset layout. It
 
 The NSO header is 0x100 bytes. The inspector reads version/flags, the text/rodata/data file offsets, guest memory offsets and memory sizes, BSS size, 32-byte module ID, and stored compressed sizes when the corresponding flags are set.
 
-It reports the per-segment LZ4-compression flags, hash-check flags, execute-only text flag, and Zstd flag. Compressed bytes are not decompressed and SHA-256 segment hashes are not verified.
+It reports the per-segment LZ4-compression flags, hash-check flags, execute-only text flag, Zstd flag, and three per-segment SHA-256 fields. The separate bounded NSO loader can decode LZ4 blocks and verify flagged SHA-256 digests; it explicitly rejects ZBIC/Zstandard-compressed sections. See [nso-loader.md](nso-loader.md).
 
 ## Validation and safety limits
 
@@ -39,7 +39,7 @@ It reports the per-segment LZ4-compression flags, hash-check flags, execute-only
 - File and memory ranges are checked for overflow and overlap.
 - NRO ASET section offsets/sizes are checked against the bytes present in the input file.
 - Unknown flags, unsupported versions, nonzero reserved NSO header word, and unsupported NRO compression variants are rejected.
-- The parser never executes supplied bytes.
+- The inspector itself remains read-only; execution happens only through the separate NSO/NRO loader APIs after their stricter profile checks.
 
 ## Compatibility boundary
 
