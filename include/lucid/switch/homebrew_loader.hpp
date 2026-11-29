@@ -28,6 +28,9 @@ struct NroLoadInfo {
     std::uint64_t rodata_address{};
     std::uint64_t data_address{};
     std::uint64_t bss_address{};
+    std::uint64_t stack_address{};
+    std::uint64_t stack_pointer{};
+    std::size_t stack_size{};
     std::uint64_t image_memory_bytes{};
     std::uint64_t relocations_applied{};
     std::array<NroMappedRegion, 4U> mapped_regions{};
