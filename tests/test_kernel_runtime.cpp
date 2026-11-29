@@ -569,6 +569,146 @@ void test_guest_yield_svc_switches_to_ready_thread() {
         "guest yield preserves both thread states across a real context switch");
 }
 
+void test_guest_wait_event_blocks_and_retries_svc() {
+    using namespace lucid;
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t process = 0U;
+    expect(runtime.create_process("guest-event-svc", process, &error),
+        "create process for guest event-wait SVC integration");
+
+    constexpr std::uint64_t waiter_code = 0x1000U;
+    constexpr std::uint64_t peer_code = 0x2000U;
+    expect(runtime.map_process_region(process, waiter_code, 0x1000U,
+               core::MemoryPermission::ReadWriteExecute, &error) &&
+           runtime.map_process_region(process, peer_code, 0x1000U,
+               core::MemoryPermission::ReadWriteExecute, &error),
+        "map code for the guest event waiter and peer");
+
+    const std::array<std::uint8_t, 8U> waiter_program{
+        0x61U,0x0AU,0x00U,0xD4U, // SVC #0x53: Lucid WaitEvent
+        0x21U,0x00U,0x00U,0xD4U  // SVC #0x01: Lucid ExitThread
+    };
+    const std::array<std::uint8_t, 4U> peer_program{
+        0x00U,0x00U,0x00U,0x14U // B .
+    };
+    expect(runtime.write_process_memory(process, waiter_code, waiter_program, &error) &&
+           runtime.write_process_memory(process, peer_code, peer_program, &error),
+        "write guest WaitEvent/ExitThread instructions and a peer loop");
+
+    std::uint32_t event = 0U;
+    expect(runtime.create_event(process, false, false, event, &error),
+        "create an unsignaled manual-reset event for guest SVC waiting");
+
+    std::uint32_t waiter = 0U;
+    std::uint32_t peer = 0U;
+    expect(runtime.create_thread(process, waiter_code, 0x4000U, 1U,
+               event, waiter, &error) &&
+           runtime.create_thread(process, peer_code, 0x5000U, 50U,
+               0U, peer, &error),
+        "create guest event waiter and lower-priority peer threads");
+    std::uint32_t scheduled = 0U;
+    expect(runtime.schedule_next(scheduled, &error) && scheduled == waiter,
+        "schedule the guest thread with the highest priority");
+
+    kernel::ThreadRunReport report{};
+    expect(runtime.run_current(1U, report, &error) &&
+           runtime.current_thread_id() == peer,
+        "guest WaitEvent SVC blocks on the event and dispatches the peer");
+
+    kernel::ThreadInfo waiter_info{};
+    expect(runtime.get_thread(waiter, waiter_info) &&
+           waiter_info.state == kernel::ThreadState::Blocked &&
+           waiter_info.wait_key != 0U &&
+           waiter_info.context.program_counter == waiter_code,
+        "preserve the blocked thread at its original SVC for retry");
+
+    expect(runtime.signal_event(process, event, &error),
+        "signal the event and wake the blocked guest waiter");
+    expect(runtime.get_thread(waiter, waiter_info) &&
+           waiter_info.state == kernel::ThreadState::Ready,
+        "event signal moves the guest waiter back to the ready queue");
+    expect(runtime.yield_current(scheduled, &error) && scheduled == waiter,
+        "scheduler selects the awakened higher-priority guest waiter");
+
+    expect(runtime.run_current(2U, report, &error) &&
+           runtime.get_thread(waiter, waiter_info) &&
+           waiter_info.state == kernel::ThreadState::Terminated &&
+           waiter_info.context.x[0] == 0U &&
+           report.instructions_executed == 2U &&
+           runtime.current_thread_id() == peer,
+        "guest waiter retries WaitEvent successfully then exits through its SVC");
+
+    expect(runtime.close_handle(process, event) &&
+           runtime.handle_count() == 0U,
+        "close the process-owned event handle after guest use");
+}
+
+void test_guest_memory_svc_maps_protects_and_unmaps() {
+    using namespace lucid;
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t process = 0U;
+    expect(runtime.create_process("guest-memory-svc", process, &error),
+        "create process for guest virtual-memory SVC integration");
+
+    constexpr std::uint64_t code_base = 0x1000U;
+    constexpr std::uint64_t stack_base = 0x3000U;
+    constexpr std::uint64_t dynamic_base = 0x4000U;
+    constexpr std::size_t page_size = 0x1000U;
+    expect(runtime.map_process_region(process, code_base, page_size,
+               core::MemoryPermission::ReadWrite, &error) &&
+           runtime.map_process_region(process, stack_base, page_size,
+               core::MemoryPermission::ReadWrite, &error),
+        "map process code and stack before guest memory calls");
+
+    const std::array<std::uint32_t, 12U> instructions{
+        0xD2880000U, // MOVZ X0,#0x4000: mapping base.
+        0xD2820001U, // MOVZ X1,#0x1000: mapping size.
+        0xD2800062U, // MOVZ X2,#3: read/write permissions.
+        0xD4000C01U, // SVC #0x60: Lucid MapMemory.
+        0xD2880000U, // MOVZ X0,#0x4000.
+        0xD2800022U, // MOVZ X2,#1: read-only permissions.
+        0xD4000C41U, // SVC #0x62: Lucid ProtectMemory.
+        0xD2880000U, // MOVZ X0,#0x4000.
+        0xD2820001U, // MOVZ X1,#0x1000.
+        0xD4000C21U, // SVC #0x61: Lucid UnmapMemory.
+        0x14000000U, // B .
+        0xD503201FU  // NOP (not reached within this test budget).
+    };
+    std::array<std::uint8_t, instructions.size() * 4U> code{};
+    for (std::size_t index = 0U; index < instructions.size(); ++index) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte) {
+            code[index * 4U + byte] = static_cast<std::uint8_t>(
+                (instructions[index] >> (byte * 8U)) & 0xFFU);
+        }
+    }
+    expect(runtime.write_process_memory(process, code_base, code, &error) &&
+           runtime.protect_process_region(process, code_base, page_size,
+               core::MemoryPermission::Read | core::MemoryPermission::Execute,
+               &error),
+        "install read-only executable guest virtual-memory test code");
+
+    std::uint32_t thread = 0U;
+    std::uint32_t scheduled = 0U;
+    expect(runtime.create_thread(process, code_base, stack_base + page_size,
+               5U, 0U, thread, &error) &&
+           runtime.schedule_next(scheduled, &error) && scheduled == thread,
+        "create and schedule the guest memory-management test thread");
+
+    kernel::ThreadRunReport report{};
+    expect(runtime.run_current(11U, report, &error) &&
+           report.instructions_executed == 11U &&
+           runtime.process_memory_bytes(process) == page_size * 2U,
+        "guest MapMemory, ProtectMemory and UnmapMemory update real process mappings");
+
+    std::array<std::uint8_t, 1U> byte{};
+    expect(!runtime.read_process_memory(process, dynamic_base, byte, &error),
+        "guest UnmapMemory removes the dynamic page from its own address space");
+    expect(runtime.get_thread(thread, *new kernel::ThreadInfo{}),
+        "retain the guest memory-management thread in the runtime");
+}
+
 } // namespace
 
 int main() {
@@ -580,6 +720,8 @@ int main() {
     test_process_address_space_isolation_and_execution();
     test_static_elf_loads_into_private_process_and_runs();
     test_guest_svc_abi_executes_inside_process_runtime();
+    test_guest_wait_event_blocks_and_retries_svc();
+    test_guest_memory_svc_maps_protects_and_unmaps();
     test_guest_yield_svc_switches_to_ready_thread();
     if (failures != 0) {
         std::cerr << failures << " kernel runtime test(s) failed.\n";
