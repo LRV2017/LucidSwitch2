@@ -2,9 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
-    branches: [main]
+    branches: ["**"]
+  workflow_dispatch:
 
 jobs:
   build-and-test:
@@ -101,3 +102,36 @@ jobs:
           grep -q 'Nintendo Switch 2' build/compatibility-report.txt
           grep -q 'no commercial Switch or Switch 2 game' build/compatibility-report.txt
         shell: bash
+
+      
+      - name: Prepare Windows executable package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $packageDir = Join-Path $env:RUNNER_TEMP "LucidSwitch2-Windows-x64"
+          New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
+          Copy-Item -LiteralPath "build/Release/lucidswitch2.exe" -Destination $packageDir
+          Copy-Item -LiteralPath "README.md" -Destination $packageDir
+          Copy-Item -LiteralPath "LICENSE" -Destination $packageDir
+          @'
+          LucidSwitch2 Windows x64 build
+
+          Executable: lucidswitch2.exe
+
+          This is an experimental clean-room emulator research build. It is not
+          a playable Switch or Switch 2 emulator and does not run commercial games.
+
+          Run a basic check from PowerShell:
+            .\lucidswitch2.exe --self-test
+
+          Read README.md for supported research demos and current limitations.
+          '@ | Set-Content -Encoding utf8 -Path (Join-Path $packageDir "BUILD-INFO.txt")
+
+      - name: Upload Windows executable artifact
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LucidSwitch2-Windows-x64
+          path: ${{ runner.temp }}/LucidSwitch2-Windows-x64/
+          if-no-files-found: error
+          retention-days: 30
