@@ -734,6 +734,125 @@ void test_guest_create_thread_svc_dispatches_child() {
            child_info.state == kernel::ThreadState::Running,
         "execute the child guest thread through the same process block cache");
 }
+void test_guest_create_process_svc_loads_elf_and_dispatches_child() {
+    using namespace lucid;
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t parent_process = 0U;
+    expect(runtime.create_process("guest-parent", parent_process, &error),
+        "create a guest parent process for process-creation SVC testing");
+
+    constexpr std::uint64_t parent_code = 0x1000U;
+    constexpr std::uint64_t child_elf = 0x2000U;
+    constexpr std::uint64_t child_name = 0x3000U;
+    constexpr std::uint64_t parent_stack = 0x4000U;
+    constexpr std::uint64_t child_stack = 0x7000U;
+    constexpr std::size_t page_size = 0x1000U;
+    expect(runtime.map_process_region(parent_process, parent_code, page_size,
+               core::MemoryPermission::ReadWrite, &error) &&
+           runtime.map_process_region(parent_process, child_elf, page_size,
+               core::MemoryPermission::ReadWrite, &error) &&
+           runtime.map_process_region(parent_process, child_name, page_size,
+               core::MemoryPermission::ReadWrite, &error) &&
+           runtime.map_process_region(parent_process, parent_stack, page_size,
+               core::MemoryPermission::ReadWrite, &error),
+        "map guest parent code, ELF input, child name and parent stack");
+
+    auto elf = make_static_a64_elf();
+    elf[0x100U] = 0x40U; elf[0x101U] = 0x05U;
+    elf[0x102U] = 0x80U; elf[0x103U] = 0xD2U; // MOVZ X0,#42.
+    constexpr std::array<std::uint8_t, 5U> name_bytes{'c','h','i','l','d'};
+    expect(runtime.write_process_memory(parent_process, child_elf, elf, &error) &&
+           runtime.write_process_memory(parent_process, child_name, name_bytes, &error),
+        "write a static AArch64 ELF and child process name into parent memory");
+
+    const std::array<std::uint32_t, 11U> parent_program{
+        0xD2840000U, // MOVZ X0,#0x2000: child ELF pointer.
+        0xD2802081U, // MOVZ X1,#0x104: ELF size.
+        0xD28E0002U, // MOVZ X2,#0x7000: child stack base.
+        0xD2820003U, // MOVZ X3,#0x1000: child stack size.
+        0xD2860004U, // MOVZ X4,#0x3000: child name pointer.
+        0xD28000A5U, // MOVZ X5,#5: child name length.
+        0xD2800026U, // MOVZ X6,#1: child thread priority.
+        0xD4000E21U, // SVC #0x71: Lucid CreateProcess.
+        0xAA0003E8U, // MOV X8,X0: preserve child process ID.
+        0xAA0103E9U, // MOV X9,X1: preserve child thread ID.
+        0xD4000081U  // SVC #0x04: parent yields to child.
+    };
+    std::array<std::uint8_t, parent_program.size() * 4U> code{};
+    for (std::size_t index = 0U; index < parent_program.size(); ++index) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte) {
+            code[index * 4U + byte] = static_cast<std::uint8_t>(
+                (parent_program[index] >> (byte * 8U)) & 0xFFU);
+        }
+    }
+    expect(runtime.write_process_memory(parent_process, parent_code, code, &error) &&
+           runtime.protect_process_region(parent_process, parent_code, page_size,
+               core::MemoryPermission::Read | core::MemoryPermission::Execute, &error) &&
+           runtime.protect_process_region(parent_process, child_name, page_size,
+               core::MemoryPermission::Read, &error),
+        "protect parent instructions RX and child process name read-only");
+
+    std::uint32_t parent_thread = 0U;
+    std::uint32_t scheduled = 0U;
+    expect(runtime.create_thread(parent_process, parent_code,
+               parent_stack + page_size, 5U, 0U,
+               parent_thread, &error) &&
+           runtime.schedule_next(scheduled, &error) && scheduled == parent_thread,
+        "schedule parent guest code before its process-creation call");
+
+    kernel::ThreadRunReport parent_report{};
+    kernel::ThreadInfo parent_info{};
+    expect(runtime.run_current(parent_program.size(), parent_report, &error) &&
+           runtime.get_thread(parent_thread, parent_info) &&
+           runtime.current_thread_id() != parent_thread,
+        "guest CreateProcess loads a child image and YieldThread dispatches the child process");
+
+    const auto child_process_id =
+        static_cast<std::uint32_t>(parent_info.context.x[8]);
+    const auto child_thread_id =
+        static_cast<std::uint32_t>(parent_info.context.x[9]);
+    kernel::ProcessInfo child_process_info{};
+    kernel::ThreadInfo child_thread_info{};
+    expect(child_process_id != 0U && child_thread_id != 0U &&
+           runtime.get_process(child_process_id, child_process_info) &&
+           child_process_info.name == "child" &&
+           child_process_info.state == kernel::ProcessState::Active,
+        "return a new active process ID and preserve its guest-supplied name");
+    expect(runtime.get_thread(child_thread_id, child_thread_info) &&
+           child_thread_info.process_id == child_process_id &&
+           child_thread_info.state == kernel::ThreadState::Running &&
+           child_thread_info.context.program_counter == 0x100000U &&
+           child_thread_info.context.sp == child_stack + page_size,
+        "load and schedule the child's ELF entry with its own process stack");
+
+    std::array<std::uint8_t, 4U> child_text{}, parent_probe{};
+    expect(runtime.read_process_memory(child_process_id, 0x100000U,
+               child_text, &error) &&
+           child_text[0] == 0x40U && child_text[1] == 0x05U &&
+           child_text[2] == 0x80U && child_text[3] == 0xD2U,
+        "copy the child ELF text into its independent process address space");
+    expect(!runtime.read_process_memory(parent_process, 0x100000U,
+               parent_probe, &error),
+        "prevent the parent process from reading the child's private mapping");
+
+    kernel::ThreadRunReport child_report{};
+    expect(runtime.run_current(1U, child_report, &error) &&
+           runtime.get_thread(child_thread_id, child_thread_info) &&
+           child_report.instructions_executed == 1U &&
+           child_thread_info.context.x[0] == 42U &&
+           child_thread_info.state == kernel::ThreadState::Running,
+        "execute child-process guest code through the process scheduler");
+
+    expect(runtime.get_thread(parent_thread, parent_info) &&
+           parent_info.state == kernel::ThreadState::Ready,
+        "preserve the parent thread as ready after the child process is dispatched");
+    expect(runtime.terminate_process(child_process_id, &error) &&
+           runtime.process_memory_bytes(child_process_id) == 0U &&
+           runtime.terminate_process(parent_process, &error),
+        "release both parent and child address spaces on process termination");
+}
+
 void test_guest_svc_rejects_truncated_handles() {
     using namespace lucid;
     kernel::Runtime runtime;
@@ -948,6 +1067,7 @@ int main() {
     test_guest_wait_event_blocks_and_retries_svc();
     test_guest_svc_rejects_truncated_handles();
     test_guest_create_thread_svc_dispatches_child();
+    test_guest_create_process_svc_loads_elf_and_dispatches_child();
     test_guest_memory_svc_maps_protects_and_unmaps();
     test_guest_semaphore_and_mutex_svc_operations();
     test_guest_yield_svc_switches_to_ready_thread();
