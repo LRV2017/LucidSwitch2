@@ -111,7 +111,7 @@ jobs:
           else
             LUCID_BIN="./build/lucidswitch2"
           fi
-          printf '1\\n\\n0\\n' | "$LUCID_BIN" > build/interactive-launcher.txt
+          printf '1\n\n0\n' | "$LUCID_BIN" > build/interactive-launcher.txt
           grep -q 'Interactive Launcher' build/interactive-launcher.txt
           grep -q 'Foundation self-test passed' build/interactive-launcher.txt
           grep -q 'Exiting LucidSwitch2' build/interactive-launcher.txt
