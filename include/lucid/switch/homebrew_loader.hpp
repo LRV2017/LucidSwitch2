@@ -1,8 +1,10 @@
 #pragma once
 
 #include "lucid/core/emulator.hpp"
+#include "lucid/core/memory_bus.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <span>
@@ -39,6 +41,11 @@ struct NroLoadInfo {
     std::span<const std::uint8_t> image,
     core::MemoryBus& memory,
     std::uint64_t image_base,
+    NroLoadInfo& info,
+    std::string* error = nullptr);
+
+[[nodiscard]] bool unload_restricted_nro_memory_image(
+    core::MemoryBus& memory,
     NroLoadInfo& info,
     std::string* error = nullptr);
 
