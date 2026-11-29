@@ -487,8 +487,8 @@ void test_guest_svc_abi_executes_inside_process_runtime() {
     expect(runtime.schedule_next(scheduled, &error) && scheduled == thread,
         "schedule the guest SVC test thread");
 
-    ThreadRunReport report{};
-    ThreadInfo info{};
+    kernel::ThreadRunReport report{};
+    kernel::ThreadInfo info{};
     expect(runtime.run_current(1U, report, &error) &&
            runtime.get_thread(thread, info) &&
            report.instructions_executed == 1U &&
@@ -516,7 +516,7 @@ void test_guest_svc_abi_executes_inside_process_runtime() {
 
     expect(runtime.run_current(1U, report, &error) &&
            runtime.get_thread(thread, info) &&
-           info.state == ThreadState::Terminated &&
+           info.state == kernel::ThreadState::Terminated &&
            report.stop_reason == cpu::StepResult::Halted &&
            runtime.current_thread_id() == 0U,
         "guest ExitThread SVC terminates the scheduled thread through the kernel");
@@ -556,16 +556,16 @@ void test_guest_yield_svc_switches_to_ready_thread() {
     expect(runtime.create_thread(process, second_code, 0x9000U, 1U,
         0U, peer_thread, &error),
         "create a higher-priority ready guest thread");
-    ThreadRunReport report{};
+    kernel::ThreadRunReport report{};
     expect(runtime.run_current(1U, report, &error) &&
            runtime.current_thread_id() == peer_thread,
         "guest YieldThread SVC returns through the scheduler and dispatches the peer");
 
-    ThreadInfo yielding_info{}, peer_info{};
+    kernel::ThreadInfo yielding_info{}, peer_info{};
     expect(runtime.get_thread(yielding_thread, yielding_info) &&
            runtime.get_thread(peer_thread, peer_info) &&
-           yielding_info.state == ThreadState::Ready &&
-           peer_info.state == ThreadState::Running,
+           yielding_info.state == kernel::ThreadState::Ready &&
+           peer_info.state == kernel::ThreadState::Running,
         "guest yield preserves both thread states across a real context switch");
 }
 
