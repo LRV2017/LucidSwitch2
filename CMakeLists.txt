@@ -27,6 +27,7 @@ add_library(lucid_core
     src/core/emulator.cpp
     src/kernel/runtime.cpp
     src/ipc/cmif.cpp
+    src/ipc/kernel_bridge.cpp
     src/cpu/a64_interpreter.cpp
     src/cpu/block_cache.cpp
     src/cpu/cpu_memory.cpp
