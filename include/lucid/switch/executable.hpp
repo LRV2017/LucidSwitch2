@@ -42,6 +42,7 @@ struct ExecutableInfo {
     std::uint32_t additional_header_offset{};
     std::array<std::uint8_t, 32U> build_id{};
     std::array<SegmentInfo, 3U> segments{};
+    std::array<std::array<std::uint8_t, 32U>, 3U> segment_hashes{};
     bool has_asset_section{};
     bool uses_zstd_compression{};
     std::uint64_t trailing_bytes{};
