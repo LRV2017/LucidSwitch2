@@ -712,6 +712,88 @@ void test_guest_memory_svc_maps_protects_and_unmaps() {
         "return success to the guest after unmapping its dynamic page");
 }
 
+void test_guest_semaphore_and_mutex_svc_operations() {
+    using namespace lucid;
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t process = 0U;
+    expect(runtime.create_process("guest-sync-svc", process, &error),
+        "create process for guest semaphore and mutex SVC tests");
+
+    constexpr std::uint64_t code_base = 0x1000U;
+    constexpr std::uint64_t stack_base = 0x3000U;
+    constexpr std::size_t page_size = 0x1000U;
+    expect(runtime.map_process_region(process, code_base, page_size,
+               core::MemoryPermission::ReadWriteExecute, &error) &&
+           runtime.map_process_region(process, stack_base, page_size,
+               core::MemoryPermission::ReadWrite, &error),
+        "map guest synchronization test code and stack");
+
+    const std::array<std::uint32_t, 19U> instructions{
+        0xD2800020U, // MOVZ X0,#1: semaphore initial count.
+        0xD2800041U, // MOVZ X1,#2: semaphore maximum count.
+        0xD4000A81U, // SVC #0x54: Lucid CreateSemaphore.
+        0xAA0003E5U, // MOV X5,X0: preserve semaphore handle.
+        0xAA0503E0U, // MOV X0,X5.
+        0xD4000AC1U, // SVC #0x56: Lucid WaitSemaphore.
+        0xAA0503E0U, // MOV X0,X5.
+        0xD2800021U, // MOVZ X1,#1: release one permit.
+        0xD4000AA1U, // SVC #0x55: Lucid ReleaseSemaphore.
+        0xAA0503E0U, // MOV X0,X5.
+        0xD4000AC1U, // SVC #0x56: consume the released permit.
+        0xD2800000U, // MOVZ X0,#0: create non-recursive mutex.
+        0xD4000AE1U, // SVC #0x57: Lucid CreateMutex.
+        0xAA0003E6U, // MOV X6,X0: preserve mutex handle.
+        0xAA0603E0U, // MOV X0,X6.
+        0xD4000B01U, // SVC #0x58: Lucid LockMutex.
+        0xAA0603E0U, // MOV X0,X6.
+        0xD4000B21U, // SVC #0x59: Lucid UnlockMutex.
+        0xD4000021U  // SVC #0x01: Lucid ExitThread.
+    };
+    std::array<std::uint8_t, instructions.size() * 4U> code{};
+    for (std::size_t index = 0U; index < instructions.size(); ++index) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte) {
+            code[index * 4U + byte] = static_cast<std::uint8_t>(
+                (instructions[index] >> (byte * 8U)) & 0xFFU);
+        }
+    }
+    expect(runtime.write_process_memory(process, code_base, code, &error),
+        "write the guest semaphore and mutex instruction program");
+
+    std::uint32_t thread = 0U;
+    std::uint32_t scheduled = 0U;
+    expect(runtime.create_thread(process, code_base, stack_base + page_size,
+               6U, 0U, thread, &error) &&
+           runtime.schedule_next(scheduled, &error) && scheduled == thread,
+        "schedule the guest synchronization instruction program");
+
+    kernel::ThreadRunReport report{};
+    kernel::ThreadInfo info{};
+    expect(runtime.run_current(instructions.size(), report, &error) &&
+           runtime.get_thread(thread, info) &&
+           info.state == kernel::ThreadState::Terminated &&
+           report.instructions_executed == instructions.size() &&
+           report.stop_reason == cpu::StepResult::Halted,
+        "execute guest semaphore creation, permit wait/release, mutex lock/unlock and exit SVCs");
+
+    const auto semaphore_handle =
+        static_cast<std::uint32_t>(info.context.x[5]);
+    const auto mutex_handle = static_cast<std::uint32_t>(info.context.x[6]);
+    std::uint64_t semaphore_id = 0U;
+    std::uint64_t mutex_id = 0U;
+    expect(semaphore_handle != 0U && mutex_handle != 0U &&
+           runtime.resolve_handle(process, semaphore_handle,
+               kernel::KernelObjectType::Semaphore, semaphore_id) &&
+           runtime.resolve_handle(process, mutex_handle,
+               kernel::KernelObjectType::Mutex, mutex_id) &&
+           info.context.x[0] == 0U,
+        "return valid process-owned synchronization handles and success status to guest code");
+    expect(runtime.close_handle(process, semaphore_handle) &&
+           runtime.close_handle(process, mutex_handle) &&
+           runtime.handle_count() == 0U,
+        "release semaphore and mutex handles after guest use");
+}
+
 } // namespace
 
 int main() {
@@ -725,6 +807,7 @@ int main() {
     test_guest_svc_abi_executes_inside_process_runtime();
     test_guest_wait_event_blocks_and_retries_svc();
     test_guest_memory_svc_maps_protects_and_unmaps();
+    test_guest_semaphore_and_mutex_svc_operations();
     test_guest_yield_svc_switches_to_ready_thread();
     if (failures != 0) {
         std::cerr << failures << " kernel runtime test(s) failed.\n";
