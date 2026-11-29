@@ -106,9 +106,10 @@ without arguments. Guest event-wait and process-memory SVCs are covered by the
 
 This is a narrow guest-kernel and IPC execution slice, not a general OS ABI.
 It does not implement Horizon-compatible syscall numbers, TLS command buffers,
-process creation from guest code, wait-all/timeouts,
-priority inheritance, HIPC descriptors or domain objects, a broad set of
-named Horizon services, filesystem/content services, console audio/input, or
-guest GPU/display services. The current echo service is a host-registered test
+filesystem/path-based process launch, general dynamic linking, wait-all/timeouts,
+priority inheritance, HIPC descriptors or domain objects, a broad set of named
+Horizon services, filesystem/content services, console audio/input, or guest
+GPU/display services. The private CreateProcess call accepts only a bounded
+static AArch64 ELF already present in guest memory; it is not a Horizon loader. The current echo service is a host-registered test
 service, not a Nintendo service. This does not make existing homebrew binaries
 Horizon-compatible and it does not make commercial titles loadable.
