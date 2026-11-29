@@ -288,6 +288,21 @@ bool ServiceManager::get_session(
     return true;
 }
 
+std::size_t ServiceManager::close_process_sessions(
+    const std::uint32_t owner_process) noexcept {
+    if (owner_process == 0U) return 0U;
+    std::size_t closed = 0U;
+    for (auto session = sessions_.begin(); session != sessions_.end();) {
+        if (session->second.owner_process == owner_process) {
+            session = sessions_.erase(session);
+            ++closed;
+        } else {
+            ++session;
+        }
+    }
+    return closed;
+}
+
 bool ServiceManager::dispatch(
     const std::string_view service_name, const ParsedRequest& request,
     Response& response, std::string* error) const {
