@@ -30,7 +30,7 @@
 #include <vector>
 
 namespace {
-constexpr const char* kVersion = "0.37.0";
+constexpr const char* kVersion = "0.38.0";
 constexpr std::uint64_t kDemoBase = 0x1000U;
 constexpr std::uint64_t kDemoInstructionBudget = 16U;
 constexpr std::uint64_t kDefaultHomebrewBudget = 100000U;
@@ -54,6 +54,7 @@ void print_help() {
         << "  lucidswitch2 --switch2-cpu-demo  Run the Switch 2 eight-core CPU-context demo\n"
         << "  lucidswitch2 --kernel-svc-demo  Run guest process/thread SVC integration demo\n"
         << "  lucidswitch2 --guest-ipc-demo  Run a guest HIPC/CMIF round-trip demo\n"
+        << "  lucidswitch2 --nso-loader-demo  Load and execute a synthetic NSO module\n"
         << "  lucidswitch2 --graphics-demo [--window] [--vulkan]  Render an original test scene\n"
         << "  lucidswitch2 --create-homebrew-sample <output.lxp>\n"
         << "  lucidswitch2 --inspect-homebrew <program.lxp>\n"
@@ -855,6 +856,101 @@ int run_guest_ipc_demo() {
     return 0;
 }
 
+int run_nso_loader_demo() {
+    using namespace lucid;
+    constexpr std::uint64_t image_base = 0x100000U;
+    constexpr std::uint64_t entry_offset = 0x1000U;
+    constexpr std::uint64_t stack_base = 0x80000000U;
+    constexpr std::size_t stack_size = 0x1000U;
+
+    std::vector<std::uint8_t> image(0x111U, 0U);
+    const auto put32 = [&image](const std::size_t offset,
+                                const std::uint32_t value) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte)
+            image[offset + byte] = static_cast<std::uint8_t>(
+                (value >> (byte * 8U)) & 0xFFU);
+    };
+    image[0] = 'N'; image[1] = 'S'; image[2] = 'O'; image[3] = '0';
+    put32(0x0CU, (1U << 0U) | (1U << 3U));
+    put32(0x10U, 0x100U); put32(0x14U, 0x1000U); put32(0x18U, 8U);
+    put32(0x20U, 0x109U); put32(0x24U, 0x2000U); put32(0x28U, 4U);
+    put32(0x30U, 0x10DU); put32(0x34U, 0x3000U); put32(0x38U, 4U);
+    put32(0x3CU, 16U);
+    put32(0x60U, 9U); put32(0x64U, 4U); put32(0x68U, 4U);
+
+    constexpr std::array<std::uint8_t, 32U> text_hash{
+        0xEB,0xDE,0x20,0x67,0x77,0x4B,0xBF,0x04,
+        0x17,0xAE,0xEB,0xEC,0xDB,0x12,0xA0,0x78,
+        0x3A,0xDC,0x87,0x34,0x0F,0x8E,0x59,0x14,
+        0x31,0x52,0x9B,0xCF,0xBF,0x41,0xB2,0xD0
+    };
+    std::copy(text_hash.begin(), text_hash.end(), image.begin() + 0xA0U);
+    image[0x100U] = 0x80U;
+    constexpr std::array<std::uint8_t, 8U> text{
+        0x40U,0x05U,0x80U,0xD2U, 0x00U,0x00U,0x00U,0x14U
+    };
+    std::copy(text.begin(), text.end(), image.begin() + 0x101U);
+    image[0x109U] = 0x11U; image[0x10AU] = 0x22U;
+    image[0x10BU] = 0x33U; image[0x10CU] = 0x44U;
+    image[0x10DU] = 0xAAU; image[0x10EU] = 0xBBU;
+    image[0x10FU] = 0xCCU; image[0x110U] = 0xDDU;
+
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t process = 0U;
+    if (!runtime.create_process("lucid-nso-demo", process, &error)) {
+        std::cerr << "Could not create NSO demo process: " << error << "\n";
+        return 1;
+    }
+    switchfmt::NsoLoadInfo info{};
+    if (!runtime.load_process_nso(process, image, image_base, entry_offset,
+            stack_base, stack_size, info, &error)) {
+        std::cerr << "NSO load failed: " << error << "\n";
+        (void)runtime.terminate_process(process);
+        return 1;
+    }
+
+    std::uint32_t thread = 0U;
+    std::uint32_t scheduled = 0U;
+    if (!runtime.create_thread(process, info.entry_point, info.stack_pointer,
+            8U, 0U, thread, &error) ||
+        !runtime.schedule_next(scheduled, &error) || scheduled != thread) {
+        std::cerr << "Could not schedule NSO entry thread: " << error << "\n";
+        (void)runtime.terminate_process(process);
+        return 1;
+    }
+
+    kernel::ThreadRunReport report{};
+    kernel::ThreadInfo thread_info{};
+    const bool ran = runtime.run_current(2U, report, &error) &&
+        runtime.get_thread(thread, thread_info);
+    const bool valid = ran && report.instructions_executed == 2U &&
+        thread_info.context.x[0] == 42U &&
+        thread_info.context.program_counter == info.entry_point + 4U &&
+        thread_info.state == kernel::ThreadState::Running;
+    if (!valid) {
+        std::cerr << "NSO guest execution failed";
+        if (!error.empty()) std::cerr << ": " << error;
+        std::cerr << "\n";
+        (void)runtime.terminate_process(process);
+        return 1;
+    }
+
+    std::cout << "Plaintext NSO module load + guest execution\n"
+              << "  Entry point: 0x" << std::hex << info.entry_point << std::dec << "\n"
+              << "  Loaded segments: " << info.loaded_segments << "\n"
+              << "  NSO image bytes: " << info.image_memory_bytes << "\n"
+              << "  BSS bytes: 16\n"
+              << "  Guest X0: " << thread_info.context.x[0] << "\n"
+              << "[PASS] text section decompressed from an NSO LZ4 block\n"
+              << "[PASS] flagged NSO text SHA-256 verified\n"
+              << "[PASS] text/rodata/data/BSS mapped into a process-owned address space\n"
+              << "[PASS] guest A64 instructions executed through the process runtime\n"
+              << "Limit: ZBIC/Zstandard, MOD0 relocation, imports and Horizon launch metadata are not implemented.\n";
+    (void)runtime.terminate_process(process);
+    return 0;
+}
+
 int run_guest_kernel_svc_demo() {
     using namespace lucid;
     constexpr std::uint64_t code_base = 0x10000U;
@@ -973,6 +1069,7 @@ int run_interactive_menu() {
                   << "  6. Create and run the built-in homebrew test program\n"
                   << "  7. Run guest process/thread SVC integration demo\n"
                   << "  8. Run guest HIPC/CMIF IPC round-trip demo\n"
+                  << "  9. Load and execute the synthetic NSO module\n"
                   << "  0. Exit\n"
                   << "\nSelect an option: " << std::flush;
 
@@ -1003,8 +1100,10 @@ int run_interactive_menu() {
             result = run_guest_kernel_svc_demo();
         } else if (choice == "8") {
             result = run_guest_ipc_demo();
+        } else if (choice == "9") {
+            result = run_nso_loader_demo();
         } else {
-            std::cout << "Unknown selection. Enter a number from 0 to 8.\n";
+            std::cout << "Unknown selection. Enter a number from 0 to 9.\n";
             continue;
         }
 
@@ -1037,6 +1136,7 @@ int main(int argc, char* argv[]) {
     if (command == "--switch2-cpu-demo") return run_switch2_cpu_demo();
     if (command == "--kernel-svc-demo") return run_guest_kernel_svc_demo();
     if (command == "--guest-ipc-demo") return run_guest_ipc_demo();
+    if (command == "--nso-loader-demo") return run_nso_loader_demo();
     if (command == "--graphics-demo") {
         bool use_window = false;
         bool force_vulkan = false;
