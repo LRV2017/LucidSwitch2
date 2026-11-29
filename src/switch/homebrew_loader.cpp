@@ -556,6 +556,12 @@ bool load_restricted_nro_memory_image(
         candidate.bss_address = bss_address;
         candidate.mapped_regions[candidate.mapped_region_count++] =
             NroMappedRegion{bss_address, size};
+        const auto bss_bytes = std::span<const std::uint8_t>(image).subspan(
+            static_cast<std::size_t>(bss_offset), size);
+        if (!memory.write(bss_address, bss_bytes, error)) {
+            rollback();
+            return false;
+        }
     }
 
     info = candidate;
