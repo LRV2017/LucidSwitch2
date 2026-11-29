@@ -229,6 +229,18 @@ void test_nro_process_runtime_relative_relocations() {
            info.bss_address == image_base + 0x1C0U,
         "report NRO entry, relocated BSS address and relocation count");
 
+    std::array<std::uint8_t, 8U> relocated_word{};
+    std::uint64_t relocated_pointer = 0U;
+    const bool bss_contains_relocation =
+        runtime.read_process_memory(process, info.bss_address,
+            relocated_word, &error);
+    for (std::size_t index = 0U; index < relocated_word.size(); ++index)
+        relocated_pointer |= static_cast<std::uint64_t>(relocated_word[index])
+            << (index * 8U);
+    expect(bss_contains_relocation &&
+           relocated_pointer == image_base + 0xA0U,
+        "copy the process-base-adjusted RELA value into mapped guest BSS");
+
     std::uint32_t thread = 0U;
     std::uint32_t scheduled = 0U;
     expect(runtime.create_thread(process, info.entry_point,
