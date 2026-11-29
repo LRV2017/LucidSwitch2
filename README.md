@@ -63,6 +63,24 @@ Requirements:
 - A C++20 compiler (Visual Studio 2022 17.4+, Clang 15+, or GCC 12+)
 - Optional: Vulkan SDK plus glslc for the native GPU pipeline, and SDL2 development files for Vulkan swapchain presentation; the software renderer and LXP loader work without these tools
 
+### Download the latest Windows EXE
+
+The GitHub Actions workflow builds and tests the Windows x64 executable on every
+push to any branch, every pull request targeting any branch, and manual workflow
+runs. After the Windows job succeeds, it uploads an artifact named
+`LucidSwitch2-Windows-x64` (kept for 30 days).
+
+To download it:
+1. Open the [LucidSwitch2 Actions page](https://github.com/LRV2017/LucidSwitch2/actions).
+2. Open the newest successful **CI** run.
+3. Scroll to **Artifacts** and download **LucidSwitch2-Windows-x64**.
+4. Extract the downloaded ZIP. It contains `lucidswitch2.exe`, this README,
+   the license, and a short build-information file.
+
+The executable is a command-line research build, not a playable Switch or
+Switch 2 emulator. For a quick check, open PowerShell in the extracted folder
+and run `.`lucidswitch2.exe --self-test`.
+
 ### Windows (PowerShell)
 
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
