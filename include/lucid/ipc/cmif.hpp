@@ -96,6 +96,9 @@ public:
         std::uint32_t owner_process, SessionId session_id,
         SessionInfo& output) const;
 
+    [[nodiscard]] std::size_t close_process_sessions(
+        std::uint32_t owner_process) noexcept;
+
     [[nodiscard]] bool dispatch(
         std::string_view service_name, const ParsedRequest& request,
         Response& response, std::string* error = nullptr) const;
