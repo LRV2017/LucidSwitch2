@@ -179,8 +179,6 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
         report.stop_reason = execution.stop_reason;
         thread.last_step_result = execution.stop_reason;
 
-        if (execution.instructions_executed == 0U) break;
-
         if (execution.stop_reason == cpu::StepResult::ExceptionTaken) {
             auto& registers = thread.context.system_registers;
             const std::uint64_t syndrome =
@@ -283,6 +281,7 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
             release_owned_mutexes(thread.id);
             break;
         }
+        if (execution.instructions_executed == 0U) break;
     }
 
     report.instruction_budget_exhausted =
