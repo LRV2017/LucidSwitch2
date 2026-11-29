@@ -30,7 +30,7 @@
 #include <vector>
 
 namespace {
-constexpr const char* kVersion = "0.40.0";
+constexpr const char* kVersion = "0.42.0";
 constexpr std::uint64_t kDemoBase = 0x1000U;
 constexpr std::uint64_t kDemoInstructionBudget = 16U;
 constexpr std::uint64_t kDefaultHomebrewBudget = 100000U;
@@ -57,6 +57,7 @@ void print_help() {
         << "  lucidswitch2 --nso-loader-demo  Load and execute a synthetic NSO module\n"
         << "  lucidswitch2 --nro-process-demo  Load and execute a synthetic NRO in the process runtime\n"
         << "  lucidswitch2 --guest-thread-demo  Run guest CreateThread and scheduler handoff\n"
+        << "  lucidswitch2 --guest-process-demo  Run guest CreateProcess and isolated ELF execution\n"
         << "  lucidswitch2 --graphics-demo [--window] [--vulkan]  Render an original test scene\n"
         << "  lucidswitch2 --create-homebrew-sample <output.lxp>\n"
         << "  lucidswitch2 --inspect-homebrew <program.lxp>\n"
@@ -1049,6 +1050,173 @@ int run_nro_process_demo() {
     return 0;
 }
 
+int run_guest_process_demo() {
+    using namespace lucid;
+    constexpr std::uint64_t parent_code = 0x1000U;
+    constexpr std::uint64_t child_elf = 0x2000U;
+    constexpr std::uint64_t child_name = 0x3000U;
+    constexpr std::uint64_t parent_stack = 0x4000U;
+    constexpr std::uint64_t child_stack = 0x7000U;
+    constexpr std::size_t page_size = 0x1000U;
+
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t parent_process = 0U;
+    if (!runtime.create_process("lucid-parent", parent_process, &error)) {
+        std::cerr << "Could not create parent process: " << error << "\n";
+        return 1;
+    }
+    const auto cleanup = [&runtime, parent_process]() {
+        std::string ignored;
+        (void)runtime.terminate_process(parent_process, &ignored);
+    };
+    if (!runtime.map_process_region(parent_process, parent_code, page_size,
+            core::MemoryPermission::ReadWrite, &error) ||
+        !runtime.map_process_region(parent_process, child_elf, page_size,
+            core::MemoryPermission::ReadWrite, &error) ||
+        !runtime.map_process_region(parent_process, child_name, page_size,
+            core::MemoryPermission::ReadWrite, &error) ||
+        !runtime.map_process_region(parent_process, parent_stack, page_size,
+            core::MemoryPermission::ReadWrite, &error)) {
+        std::cerr << "Could not map parent process memory: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+
+    std::vector<std::uint8_t> elf(0x104U, 0U);
+    const auto put16 = [&elf](const std::size_t offset,
+                              const std::uint16_t value) {
+        elf[offset] = static_cast<std::uint8_t>(value & 0xFFU);
+        elf[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
+    };
+    const auto put32 = [&elf](const std::size_t offset,
+                              const std::uint32_t value) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte)
+            elf[offset + byte] = static_cast<std::uint8_t>(
+                (value >> (byte * 8U)) & 0xFFU);
+    };
+    const auto put64 = [&elf](const std::size_t offset,
+                              const std::uint64_t value) {
+        for (std::size_t byte = 0U; byte < 8U; ++byte)
+            elf[offset + byte] = static_cast<std::uint8_t>(
+                (value >> (byte * 8U)) & 0xFFU);
+    };
+    elf[0] = 0x7FU; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
+    elf[4] = 2U; elf[5] = 1U; elf[6] = 1U;
+    put16(16U, 2U); put16(18U, 183U); put32(20U, 1U);
+    put64(24U, 0x100000U); put64(32U, 64U);
+    put16(52U, 64U); put16(54U, 56U); put16(56U, 1U);
+    put32(64U, 1U); put32(68U, 5U); put64(72U, 0x100U);
+    put64(80U, 0x100000U); put64(88U, 0x100000U);
+    put64(96U, 4U); put64(104U, 16U); put64(112U, 0x100U);
+    elf[0x100U] = 0x40U; elf[0x101U] = 0x05U;
+    elf[0x102U] = 0x80U; elf[0x103U] = 0xD2U; // MOVZ X0,#42.
+    constexpr std::array<std::uint8_t, 5U> name{'c','h','i','l','d'};
+
+    constexpr std::array<std::uint32_t, 11U> parent_words{
+        0xD2840000U, // MOVZ X0,#0x2000: child ELF pointer.
+        0xD2802081U, // MOVZ X1,#0x104: ELF size.
+        0xD28E0002U, // MOVZ X2,#0x7000: child stack base.
+        0xD2820003U, // MOVZ X3,#0x1000: child stack size.
+        0xD2860004U, // MOVZ X4,#0x3000: child process name.
+        0xD28000A5U, // MOVZ X5,#5: name length.
+        0xD2800026U, // MOVZ X6,#1: initial priority.
+        0xD4000E21U, // SVC #0x71: Lucid CreateProcess.
+        0xAA0003E8U, // MOV X8,X0: preserve child process ID.
+        0xAA0103E9U, // MOV X9,X1: preserve child thread ID.
+        0xD4000081U  // SVC #0x04: YieldThread.
+    };
+    std::array<std::uint8_t, parent_words.size() * 4U> code{};
+    for (std::size_t index = 0U; index < parent_words.size(); ++index) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte) {
+            code[index * 4U + byte] = static_cast<std::uint8_t>(
+                (parent_words[index] >> (byte * 8U)) & 0xFFU);
+        }
+    }
+    if (!runtime.write_process_memory(parent_process, child_elf, elf, &error) ||
+        !runtime.write_process_memory(parent_process, child_name, name, &error) ||
+        !runtime.write_process_memory(parent_process, parent_code, code, &error) ||
+        !runtime.protect_process_region(parent_process, parent_code, page_size,
+            core::MemoryPermission::Read | core::MemoryPermission::Execute, &error) ||
+        !runtime.protect_process_region(parent_process, child_name, page_size,
+            core::MemoryPermission::Read, &error)) {
+        std::cerr << "Could not prepare parent ELF and CreateProcess code: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+
+    std::uint32_t parent_thread = 0U;
+    std::uint32_t scheduled = 0U;
+    if (!runtime.create_thread(parent_process, parent_code,
+            parent_stack + page_size, 5U, 0U, parent_thread, &error) ||
+        !runtime.schedule_next(scheduled, &error) || scheduled != parent_thread) {
+        std::cerr << "Could not schedule parent process thread: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+
+    kernel::ThreadRunReport parent_report{};
+    kernel::ThreadInfo parent_info{};
+    if (!runtime.run_current(parent_words.size(), parent_report, &error) ||
+        !runtime.get_thread(parent_thread, parent_info)) {
+        std::cerr << "Guest CreateProcess failed: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+    const auto child_process_id =
+        static_cast<std::uint32_t>(parent_info.context.x[8]);
+    const auto child_thread_id =
+        static_cast<std::uint32_t>(parent_info.context.x[9]);
+    kernel::ProcessInfo child_process_info{};
+    kernel::ThreadInfo child_thread_info{};
+    const bool created =
+        child_process_id != 0U && child_thread_id != 0U &&
+        runtime.get_process(child_process_id, child_process_info) &&
+        child_process_info.name == "child" &&
+        runtime.get_thread(child_thread_id, child_thread_info) &&
+        child_thread_info.process_id == child_process_id &&
+        child_thread_info.state == kernel::ThreadState::Running &&
+        child_thread_info.context.program_counter == 0x100000U &&
+        runtime.current_thread_id() == child_thread_id;
+    if (!created) {
+        std::cerr << "Guest-created child process was not dispatched: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+
+    std::array<std::uint8_t, 4U> child_bytes{}, parent_probe{};
+    const bool isolated =
+        runtime.read_process_memory(child_process_id, 0x100000U,
+            child_bytes, &error) &&
+        !runtime.read_process_memory(parent_process, 0x100000U,
+            parent_probe, nullptr);
+    kernel::ThreadRunReport child_report{};
+    const bool ran = isolated &&
+        runtime.run_current(1U, child_report, &error) &&
+        runtime.get_thread(child_thread_id, child_thread_info) &&
+        child_thread_info.context.x[0] == 42U;
+    if (!ran) {
+        std::cerr << "Child process execution or address-space isolation failed: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+
+    std::cout << "Guest CreateProcess + isolated ELF execution\n"
+              << "  Parent process ID: " << parent_process << "\n"
+              << "  Child process ID: " << child_process_id << "\n"
+              << "  Child main thread ID: " << child_thread_id << "\n"
+              << "  Child guest X0: " << child_thread_info.context.x[0] << "\n"
+              << "[PASS] guest SVC created a new process from a static ELF in parent memory\n"
+              << "[PASS] child received its own address space, stack and main thread\n"
+              << "[PASS] scheduler handed control to the child process\n"
+              << "[PASS] child memory is isolated from the parent\n"
+              << "ABI note: Lucid-private in-memory ELF process creation; not Horizon launch compatibility.\n";
+    cleanup();
+    std::string ignored;
+    (void)runtime.terminate_process(child_process_id, &ignored);
+    return 0;
+}
+
 int run_guest_thread_demo() {
     using namespace lucid;
     constexpr std::uint64_t parent_code = 0x1000U;
@@ -1294,6 +1462,7 @@ int run_interactive_menu() {
                   << "  9. Load and execute the synthetic NSO module\n"
                   << "  10. Load an NRO into the guest process runtime\n"
                   << "  11. Run guest thread creation and scheduling demo\n"
+                  << "  12. Run guest process creation and isolated ELF demo\n"
                   << "  0. Exit\n"
                   << "\nSelect an option: " << std::flush;
 
@@ -1330,8 +1499,10 @@ int run_interactive_menu() {
             result = run_nro_process_demo();
         } else if (choice == "11") {
             result = run_guest_thread_demo();
+        } else if (choice == "12") {
+            result = run_guest_process_demo();
         } else {
-            std::cout << "Unknown selection. Enter a number from 0 to 11.\n";
+            std::cout << "Unknown selection. Enter a number from 0 to 12.\n";
             continue;
         }
 
@@ -1367,6 +1538,7 @@ int main(int argc, char* argv[]) {
     if (command == "--nso-loader-demo") return run_nso_loader_demo();
     if (command == "--nro-process-demo") return run_nro_process_demo();
     if (command == "--guest-thread-demo") return run_guest_thread_demo();
+    if (command == "--guest-process-demo") return run_guest_process_demo();
     if (command == "--graphics-demo") {
         bool use_window = false;
         bool force_vulkan = false;
