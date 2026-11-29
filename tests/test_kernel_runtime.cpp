@@ -447,6 +447,128 @@ void test_event_semaphore_and_mutex_primitives() {
         "reject event operations after handle closure");
 }
 
+void test_guest_svc_abi_executes_inside_process_runtime() {
+    using namespace lucid;
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t process = 0U;
+    expect(runtime.create_process("guest-svc-test", process, &error),
+        "create a process for guest SVC integration");
+
+    constexpr std::uint64_t code_base = 0x1000U;
+    expect(runtime.map_process_region(process, code_base, 0x1000U,
+        core::MemoryPermission::ReadWrite, &error),
+        "map writable guest code for the SVC ABI test");
+
+    const std::array<std::uint32_t, 5U> instructions{
+        0xD4000041U, // SVC #0x02: Lucid GetProcessId
+        0xD4000061U, // SVC #0x03: Lucid GetThreadId
+        0xD4000201U, // SVC #0x10: GetCurrentProcessorNumber
+        0xD40003C1U, // SVC #0x1E: GetSystemTick
+        0xD4000021U  // SVC #0x01: Lucid ExitThread
+    };
+    std::array<std::uint8_t, 20U> code{};
+    for (std::size_t index = 0U; index < instructions.size(); ++index) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte) {
+            code[index * 4U + byte] = static_cast<std::uint8_t>(
+                (instructions[index] >> (byte * 8U)) & 0xFFU);
+        }
+    }
+    expect(runtime.write_process_memory(process, code_base, code, &error),
+        "write real A64 SVC instructions into the process address space");
+    expect(runtime.protect_process_region(process, code_base, 0x1000U,
+        core::MemoryPermission::Read | core::MemoryPermission::Execute, &error),
+        "make guest SVC code read-only and executable");
+
+    std::uint32_t thread = 0U;
+    expect(runtime.create_thread(process, code_base, 0x8000U, 12U,
+        0U, thread, &error), "create the guest SVC test thread");
+    std::uint32_t scheduled = 0U;
+    expect(runtime.schedule_next(scheduled, &error) && scheduled == thread,
+        "schedule the guest SVC test thread");
+
+    ThreadRunReport report{};
+    ThreadInfo info{};
+    expect(runtime.run_current(1U, report, &error) &&
+           runtime.get_thread(thread, info) &&
+           report.instructions_executed == 1U &&
+           info.context.x[0] == process &&
+           info.context.program_counter == code_base + 4U &&
+           info.context.system_registers.current_el() == 0U,
+        "guest GetProcessId SVC returns to EL0 with the process ID in X0");
+
+    expect(runtime.run_current(1U, report, &error) &&
+           runtime.get_thread(thread, info) &&
+           info.context.x[0] == thread &&
+           info.context.program_counter == code_base + 8U,
+        "guest GetThreadId SVC returns the calling thread ID");
+
+    expect(runtime.run_current(1U, report, &error) &&
+           runtime.get_thread(thread, info) &&
+           info.context.x[0] == 0U &&
+           info.context.system_registers.current_el() == 0U,
+        "guest processor-number SVC reports the single virtual CPU");
+
+    expect(runtime.run_current(1U, report, &error) &&
+           runtime.get_thread(thread, info) &&
+           info.context.x[0] == 4U,
+        "guest system-tick SVC observes one tick per retired guest instruction");
+
+    expect(runtime.run_current(1U, report, &error) &&
+           runtime.get_thread(thread, info) &&
+           info.state == ThreadState::Terminated &&
+           report.stop_reason == cpu::StepResult::Halted &&
+           runtime.current_thread_id() == 0U,
+        "guest ExitThread SVC terminates the scheduled thread through the kernel");
+}
+
+void test_guest_yield_svc_switches_to_ready_thread() {
+    using namespace lucid;
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t process = 0U;
+    expect(runtime.create_process("guest-yield-test", process, &error),
+        "create a process for guest yield integration");
+
+    constexpr std::uint64_t first_code = 0x2000U;
+    constexpr std::uint64_t second_code = 0x3000U;
+    expect(runtime.map_process_region(process, first_code, 0x1000U,
+        core::MemoryPermission::ReadWriteExecute, &error) &&
+        runtime.map_process_region(process, second_code, 0x1000U,
+        core::MemoryPermission::ReadWriteExecute, &error),
+        "map executable code for two guest threads");
+    const std::array<std::uint8_t, 4U> yield_svc{0x81U,0x00U,0x00U,0xD4U};
+    const std::array<std::uint8_t, 4U> branch_loop{0x00U,0x00U,0x00U,0x14U};
+    expect(runtime.write_process_memory(process, first_code, yield_svc, &error) &&
+           runtime.write_process_memory(process, second_code, branch_loop, &error),
+        "write guest yield and peer loop instructions");
+
+    std::uint32_t yielding_thread = 0U;
+    expect(runtime.create_thread(process, first_code, 0x8000U, 32U,
+        0U, yielding_thread, &error),
+        "create the guest thread that will yield");
+    std::uint32_t scheduled = 0U;
+    expect(runtime.schedule_next(scheduled, &error) &&
+           scheduled == yielding_thread,
+        "schedule the guest thread before adding its higher-priority peer");
+
+    std::uint32_t peer_thread = 0U;
+    expect(runtime.create_thread(process, second_code, 0x9000U, 1U,
+        0U, peer_thread, &error),
+        "create a higher-priority ready guest thread");
+    ThreadRunReport report{};
+    expect(runtime.run_current(1U, report, &error) &&
+           runtime.current_thread_id() == peer_thread,
+        "guest YieldThread SVC returns through the scheduler and dispatches the peer");
+
+    ThreadInfo yielding_info{}, peer_info{};
+    expect(runtime.get_thread(yielding_thread, yielding_info) &&
+           runtime.get_thread(peer_thread, peer_info) &&
+           yielding_info.state == ThreadState::Ready &&
+           peer_info.state == ThreadState::Running,
+        "guest yield preserves both thread states across a real context switch");
+}
+
 } // namespace
 
 int main() {
@@ -457,6 +579,8 @@ int main() {
     test_scheduled_threads_execute_a64_code();
     test_process_address_space_isolation_and_execution();
     test_static_elf_loads_into_private_process_and_runs();
+    test_guest_svc_abi_executes_inside_process_runtime();
+    test_guest_yield_svc_switches_to_ready_thread();
     if (failures != 0) {
         std::cerr << failures << " kernel runtime test(s) failed.\n";
         return 1;
