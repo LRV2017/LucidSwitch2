@@ -16,6 +16,7 @@ an authorization boundary.
 - Session lookup, dispatch, and close operations verify the owning process.
 - A service cannot be unregistered while any session to it is open.
 - Closed sessions are removed immediately; stale identifiers are rejected.
+- Process-exit cleanup removes all sessions owned by a process. `KernelIpcBridge::terminate_process` performs that cleanup before the kernel runtime terminates the process and drops its handles.
 - Dispatch validates the CMIF request type/version and the 1 MiB payload limit.
 - Service handlers are copied before invocation, exceptions are contained at the
   dispatch boundary, and responses larger than 1 MiB are rejected without
