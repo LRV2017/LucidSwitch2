@@ -64,7 +64,7 @@ void print_help() {
         << "  lucidswitch2 --inspect-nsp <game.nsp>\n"
         << "  lucidswitch2 --run-nro <homebrew.nro> [instruction-budget]\n"
         << "  lucidswitch2 --run-homebrew <program.lxp> [instruction-budget]\n\n"
-        << "NRO execution is restricted to minimal plaintext homebrew; no Horizon OS, imports, relocations, or commercial games.\n"
+        << "NRO execution is restricted to plaintext NRO0 and relative relocations only; no Horizon OS, imported-module linking, or commercial games.\n"
         << "Protected NSP/XCI/NCA content and production/title-key decryption are not supported.\n";
 }
 
