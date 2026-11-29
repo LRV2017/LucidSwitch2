@@ -55,6 +55,7 @@ void print_help() {
         << "  lucidswitch2 --kernel-svc-demo  Run guest process/thread SVC integration demo\n"
         << "  lucidswitch2 --guest-ipc-demo  Run a guest HIPC/CMIF round-trip demo\n"
         << "  lucidswitch2 --nso-loader-demo  Load and execute a synthetic NSO module\n"
+        << "  lucidswitch2 --nro-process-demo  Load and execute a synthetic NRO in the process runtime\n"
         << "  lucidswitch2 --graphics-demo [--window] [--vulkan]  Render an original test scene\n"
         << "  lucidswitch2 --create-homebrew-sample <output.lxp>\n"
         << "  lucidswitch2 --inspect-homebrew <program.lxp>\n"
@@ -951,6 +952,102 @@ int run_nso_loader_demo() {
     return 0;
 }
 
+int run_nro_process_demo() {
+    using namespace lucid;
+    constexpr std::uint64_t image_base = 0x10000000U;
+    constexpr std::uint64_t stack_base = 0x80000000U;
+    constexpr std::size_t stack_size = 0x1000U;
+
+    // Synthetic NRO0: direct B entry stub, an eight-byte text segment,
+    // empty rodata/data, and a zero-filled BSS reservation.
+    std::vector<std::uint8_t> image(0x88U, 0U);
+    const auto put32 = [&image](const std::size_t offset,
+                                const std::uint32_t value) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte)
+            image[offset + byte] = static_cast<std::uint8_t>(
+                (value >> (byte * 8U)) & 0xFFU);
+    };
+    put32(0x00U, 0x14000020U); // B +0x80 into .text.
+    image[0x10U] = 'N'; image[0x11U] = 'R';
+    image[0x12U] = 'O'; image[0x13U] = '0';
+    put32(0x14U, 0U);
+    put32(0x18U, static_cast<std::uint32_t>(image.size()));
+    put32(0x1CU, 0U);
+    put32(0x20U, 0x80U); put32(0x24U, 8U);
+    put32(0x28U, 0x88U); put32(0x2CU, 0U);
+    put32(0x30U, 0x88U); put32(0x34U, 0U);
+    put32(0x38U, 0x100U);
+    constexpr std::array<std::uint8_t, 8U> text{
+        0x40U,0x05U,0x80U,0xD2U, // MOVZ X0,#42
+        0x00U,0x00U,0x00U,0x14U  // B .
+    };
+    std::copy(text.begin(), text.end(), image.begin() + 0x80U);
+
+    kernel::Runtime runtime;
+    std::string error;
+    std::uint32_t process = 0U;
+    if (!runtime.create_process("lucid-nro-process-demo", process, &error)) {
+        std::cerr << "Could not create NRO process: " << error << "\n";
+        return 1;
+    }
+    const auto cleanup = [&runtime, process]() {
+        std::string ignored;
+        (void)runtime.terminate_process(process, &ignored);
+    };
+
+    switchfmt::NroLoadInfo info{};
+    if (!runtime.load_process_nro(process, image, image_base,
+            stack_base, stack_size, info, &error)) {
+        std::cerr << "Could not load NRO into process runtime: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+
+    std::uint32_t thread = 0U;
+    std::uint32_t scheduled = 0U;
+    if (!runtime.create_thread(process, info.entry_point, info.stack_pointer,
+            8U, 0U, thread, &error) ||
+        !runtime.schedule_next(scheduled, &error) || scheduled != thread) {
+        std::cerr << "Could not schedule NRO entry thread: " << error << "\n";
+        cleanup();
+        return 1;
+    }
+
+    kernel::ThreadRunReport report{};
+    kernel::ThreadInfo thread_info{};
+    std::array<std::uint8_t, 1U> byte{0U};
+    const bool ran = runtime.run_current(2U, report, &error) &&
+        runtime.get_thread(thread, thread_info);
+    const bool permissions =
+        !runtime.write_process_memory(process, info.text_address, byte, nullptr) &&
+        runtime.write_process_memory(process, info.bss_address, byte, nullptr);
+    const bool valid = ran && permissions &&
+        report.instructions_executed == 2U &&
+        thread_info.context.x[0] == 42U &&
+        thread_info.context.program_counter == info.entry_point + 4U &&
+        thread_info.state == kernel::ThreadState::Running;
+    if (!valid) {
+        std::cerr << "NRO process execution did not match the expected state";
+        if (!error.empty()) std::cerr << ": " << error;
+        std::cerr << "\n";
+        cleanup();
+        return 1;
+    }
+
+    std::cout << "NRO process loader + guest execution\n"
+              << "  Image base: 0x" << std::hex << info.image_base << std::dec << "\n"
+              << "  Entry point: 0x" << std::hex << info.entry_point << std::dec << "\n"
+              << "  BSS bytes: 256\n"
+              << "  Relocations applied: " << info.relocations_applied << "\n"
+              << "  Guest X0: " << thread_info.context.x[0] << "\n"
+              << "[PASS] NRO text and BSS are mapped into process-owned memory\n"
+              << "[PASS] text is read/execute and BSS is read/write\n"
+              << "[PASS] guest A64 code executed through the process scheduler and block cache\n"
+              << "Limit: classic plaintext NRO0, direct B entry stub and relative MOD0 relocations only; no Horizon launch ABI.\n";
+    cleanup();
+    return 0;
+}
+
 int run_guest_kernel_svc_demo() {
     using namespace lucid;
     constexpr std::uint64_t code_base = 0x10000U;
@@ -1070,6 +1167,7 @@ int run_interactive_menu() {
                   << "  7. Run guest process/thread SVC integration demo\n"
                   << "  8. Run guest HIPC/CMIF IPC round-trip demo\n"
                   << "  9. Load and execute the synthetic NSO module\n"
+                  << "  10. Load an NRO into the guest process runtime\n"
                   << "  0. Exit\n"
                   << "\nSelect an option: " << std::flush;
 
@@ -1102,8 +1200,10 @@ int run_interactive_menu() {
             result = run_guest_ipc_demo();
         } else if (choice == "9") {
             result = run_nso_loader_demo();
+        } else if (choice == "10") {
+            result = run_nro_process_demo();
         } else {
-            std::cout << "Unknown selection. Enter a number from 0 to 9.\n";
+            std::cout << "Unknown selection. Enter a number from 0 to 10.\n";
             continue;
         }
 
@@ -1137,6 +1237,7 @@ int main(int argc, char* argv[]) {
     if (command == "--kernel-svc-demo") return run_guest_kernel_svc_demo();
     if (command == "--guest-ipc-demo") return run_guest_ipc_demo();
     if (command == "--nso-loader-demo") return run_nso_loader_demo();
+    if (command == "--nro-process-demo") return run_nro_process_demo();
     if (command == "--graphics-demo") {
         bool use_window = false;
         bool force_vulkan = false;
