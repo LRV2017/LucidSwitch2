@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(LucidSwitch2 VERSION 0.39.0
+project(LucidSwitch2 VERSION 0.40.0
     DESCRIPTION "Clean-room console emulation research scaffold"
     LANGUAGES CXX
 )
