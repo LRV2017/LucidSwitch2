@@ -877,6 +877,56 @@ bool Runtime::load_process_elf(const std::uint32_t process_id,
 
 
 
+
+bool Runtime::load_process_nro(const std::uint32_t process_id,
+    const std::span<const std::uint8_t> image,
+    const std::uint64_t image_base, const std::uint64_t stack_base,
+    const std::size_t stack_size, switchfmt::NroLoadInfo& info,
+    std::string* error) {
+    info = {};
+    const auto space = process_address_spaces_.find(process_id);
+    if (!process_is_active(process_id) ||
+        space == process_address_spaces_.end() || space->second.memory == nullptr) {
+        set_error(error, "The target process does not have an active address space.");
+        return false;
+    }
+    if (stack_size == 0U || (stack_base & 0xFFFU) != 0U ||
+        (stack_size & 0xFFFU) != 0U ||
+        stack_size > MaximumProcessMemoryBytes ||
+        space->second.mapped_bytes > MaximumProcessMemoryBytes - stack_size ||
+        stack_base > std::numeric_limits<std::uint64_t>::max() - stack_size) {
+        set_error(error, "The requested NRO process stack is invalid or exceeds the process memory budget.");
+        return false;
+    }
+
+    if (!space->second.memory->map_region(stack_base, stack_size, error,
+            core::MemoryPermission::ReadWrite)) return false;
+
+    switchfmt::NroLoadInfo candidate{};
+    if (!switchfmt::load_restricted_nro_memory_image(image,
+            *space->second.memory, image_base, candidate, error)) {
+        (void)space->second.memory->unmap_region(stack_base, stack_size);
+        return false;
+    }
+    if (candidate.image_memory_bytes >
+        MaximumProcessMemoryBytes - space->second.mapped_bytes - stack_size) {
+        (void)switchfmt::unload_restricted_nro_memory_image(
+            *space->second.memory, candidate);
+        (void)space->second.memory->unmap_region(stack_base, stack_size);
+        set_error(error, "NRO image and stack exceed the process memory budget.");
+        return false;
+    }
+
+    candidate.stack_address = stack_base;
+    candidate.stack_size = stack_size;
+    candidate.stack_pointer = stack_base + stack_size;
+    space->second.mapped_bytes += stack_size +
+        static_cast<std::size_t>(candidate.image_memory_bytes);
+    info = candidate;
+    return true;
+}
+
+
 bool Runtime::load_process_nso(const std::uint32_t process_id,
     const std::span<const std::uint8_t> image,
     const std::uint64_t image_base, const std::uint64_t entry_offset,
