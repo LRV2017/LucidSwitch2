@@ -79,7 +79,7 @@ To download it:
 
 The executable is a command-line research build, not a playable Switch or
 Switch 2 emulator. For a quick check, open PowerShell in the extracted folder
-and run `.`lucidswitch2.exe --self-test`.
+and run `& ".\\lucidswitch2.exe" --self-test`.
 
 ### Windows (PowerShell)
 
