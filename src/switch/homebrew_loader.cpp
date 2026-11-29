@@ -397,6 +397,179 @@ bool prepare_nro_memory_image(const ExecutableInfo& info,
 
 } // namespace
 
+
+bool load_restricted_nro_memory_image(
+    const std::span<const std::uint8_t> input,
+    core::MemoryBus& memory,
+    const std::uint64_t image_base,
+    NroLoadInfo& info,
+    std::string* error) {
+    info = {};
+    constexpr std::uint64_t GuestAddressLimit = 1ULL << 48U;
+    if (input.empty() || input.size() > MaximumInputSize ||
+        (image_base & (kGuestPageSize - 1U)) != 0U ||
+        image_base >= GuestAddressLimit) {
+        set_error(error, "The NRO input or 4 KiB-aligned guest image base is invalid.");
+        return false;
+    }
+
+    ExecutableInfo executable{};
+    if (!inspect_executable(input, executable, error)) return false;
+    if (executable.format != ExecutableFormat::Nro0 ||
+        executable.flags != 0U ||
+        executable.declared_image_size > input.size()) {
+        set_error(error, "The process NRO loader accepts only bounded plaintext NRO0 with zero flags.");
+        return false;
+    }
+
+    std::uint64_t entry_offset = 0U;
+    if (!get_entry_offset(executable, entry_offset, error)) return false;
+
+    std::vector<std::uint8_t> file;
+    try {
+        file.assign(input.begin(), input.end());
+    } catch (const std::bad_alloc&) {
+        set_error(error, "Not enough host memory to stage the NRO input.");
+        return false;
+    }
+
+    std::vector<std::uint8_t> image;
+    std::uint64_t bss_offset = 0U;
+    std::uint64_t relocation_count = 0U;
+    if (!prepare_nro_memory_image(executable, file, image_base,
+            image, bss_offset, relocation_count, error)) return false;
+
+    std::uint64_t memory_bytes = executable.bss_size;
+    for (const SegmentInfo& segment : executable.segments) {
+        if (segment.memory_size > MaximumMemoryImageSize ||
+            memory_bytes > MaximumMemoryImageSize - segment.memory_size) {
+            set_error(error, "NRO segments and BSS exceed the 512 MiB process-image budget.");
+            return false;
+        }
+        memory_bytes += segment.memory_size;
+    }
+
+    std::uint64_t bss_end = 0U;
+    if (bss_offset > image.size() ||
+        executable.bss_size > image.size() - bss_offset ||
+        image_base > std::numeric_limits<std::uint64_t>::max() - image.size() ||
+        !checked_add(image_base, static_cast<std::uint64_t>(image.size()), bss_end) ||
+        bss_end > GuestAddressLimit) {
+        set_error(error, "The NRO process image exceeds its validated guest address range.");
+        return false;
+    }
+
+    NroLoadInfo candidate{};
+    candidate.image_base = image_base;
+    candidate.entry_point = image_base + entry_offset;
+    candidate.image_memory_bytes = memory_bytes;
+    candidate.relocations_applied = relocation_count;
+
+    const auto rollback = [&]() {
+        for (std::size_t index = candidate.mapped_region_count; index > 0U; --index) {
+            const NroMappedRegion& region = candidate.mapped_regions[index - 1U];
+            (void)memory.unmap_region(region.address, region.size);
+        }
+        candidate.mapped_region_count = 0U;
+    };
+
+    for (std::size_t index = 0U; index < executable.segments.size(); ++index) {
+        const SegmentInfo& segment = executable.segments[index];
+        if (segment.memory_size == 0U) continue;
+        if (candidate.mapped_region_count >= candidate.mapped_regions.size()) {
+            rollback();
+            set_error(error, "The NRO loader exhausted its segment mapping slots.");
+            return false;
+        }
+
+        const std::uint64_t offset = segment.memory_offset;
+        if (offset > image.size() ||
+            segment.memory_size > image.size() - offset ||
+            image_base > std::numeric_limits<std::uint64_t>::max() - offset) {
+            rollback();
+            set_error(error, "An NRO segment lies outside the prepared image.");
+            return false;
+        }
+        const std::uint64_t address = image_base + offset;
+        if (address >= GuestAddressLimit ||
+            segment.memory_size > GuestAddressLimit - address) {
+            rollback();
+            set_error(error, "An NRO segment exceeds the guest virtual address range.");
+            return false;
+        }
+
+        core::MemoryPermission final_permissions = core::MemoryPermission::ReadWrite;
+        if (index == 0U) {
+            final_permissions = core::MemoryPermission::Read |
+                core::MemoryPermission::Execute;
+            candidate.text_address = address;
+        } else if (index == 1U) {
+            final_permissions = core::MemoryPermission::Read;
+            candidate.rodata_address = address;
+        } else {
+            candidate.data_address = address;
+        }
+
+        const auto size = static_cast<std::size_t>(segment.memory_size);
+        if (!memory.map_region(address, size, error,
+                core::MemoryPermission::ReadWrite)) {
+            rollback();
+            return false;
+        }
+        candidate.mapped_regions[candidate.mapped_region_count++] =
+            NroMappedRegion{address, size};
+
+        const auto bytes = std::span<const std::uint8_t>(image).subspan(
+            static_cast<std::size_t>(offset), size);
+        if (!memory.write(address, bytes, error) ||
+            !memory.protect_region(address, size, final_permissions, error)) {
+            rollback();
+            return false;
+        }
+    }
+
+    if (executable.bss_size != 0U) {
+        if (candidate.mapped_region_count >= candidate.mapped_regions.size() ||
+            image_base > std::numeric_limits<std::uint64_t>::max() - bss_offset) {
+            rollback();
+            set_error(error, "The NRO BSS mapping is outside the available mapping slots or address range.");
+            return false;
+        }
+        const std::uint64_t bss_address = image_base + bss_offset;
+        if (bss_address >= GuestAddressLimit ||
+            executable.bss_size > GuestAddressLimit - bss_address) {
+            rollback();
+            set_error(error, "The NRO BSS exceeds the guest virtual address range.");
+            return false;
+        }
+        const auto size = static_cast<std::size_t>(executable.bss_size);
+        if (!memory.map_region(bss_address, size, error,
+                core::MemoryPermission::ReadWrite)) {
+            rollback();
+            return false;
+        }
+        candidate.bss_address = bss_address;
+        candidate.mapped_regions[candidate.mapped_region_count++] =
+            NroMappedRegion{bss_address, size};
+    }
+
+    info = candidate;
+    return true;
+}
+
+bool unload_restricted_nro_memory_image(
+    core::MemoryBus& memory, NroLoadInfo& info, std::string* error) {
+    bool success = true;
+    for (std::size_t index = info.mapped_region_count; index > 0U; --index) {
+        const NroMappedRegion& region = info.mapped_regions[index - 1U];
+        if (!memory.unmap_region(region.address, region.size, error))
+            success = false;
+    }
+    info = {};
+    return success;
+}
+
+
 bool run_restricted_nro_homebrew(
     const std::filesystem::path& path,
     const std::uint64_t instruction_budget,
