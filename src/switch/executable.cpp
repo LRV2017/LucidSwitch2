@@ -256,6 +256,13 @@ bool inspect_nso(const std::span<const std::uint8_t> bytes,
     std::copy_n(bytes.begin() + 0x40, candidate.build_id.size(),
                 candidate.build_id.begin());
 
+    for (std::size_t index = 0U; index < candidate.segment_hashes.size(); ++index) {
+        const std::size_t hash_offset = 0xA0U + index * 32U;
+        std::copy_n(bytes.begin() + static_cast<std::ptrdiff_t>(hash_offset),
+            candidate.segment_hashes[index].size(),
+            candidate.segment_hashes[index].begin());
+    }
+
     if (candidate.version != 0U) {
         set_error(error, "Unsupported NSO format version.");
         return false;
