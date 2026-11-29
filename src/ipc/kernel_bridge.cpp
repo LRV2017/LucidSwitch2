@@ -53,6 +53,20 @@ bool KernelIpcBridge::close(
     return true;
 }
 
+bool KernelIpcBridge::terminate_process(
+    const std::uint32_t process_id, std::string* error) {
+    kernel::ProcessInfo process{};
+    if (!runtime_.get_process(process_id, process)) {
+        set_error(error, "The guest process does not exist.");
+        return false;
+    }
+
+    // Runtime termination drops process-owned kernel handles. Close the
+    // service-side sessions first so neither half of the IPC capability leaks.
+    (void)services_.close_process_sessions(process_id);
+    return runtime_.terminate_process(process_id, error);
+}
+
 bool KernelIpcBridge::dispatch(
     const std::uint32_t process_id, const std::uint32_t handle,
     const ParsedRequest& request, Response& response, std::string* error) const {
