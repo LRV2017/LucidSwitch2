@@ -585,9 +585,12 @@ void test_guest_wait_event_blocks_and_retries_svc() {
                core::MemoryPermission::ReadWriteExecute, &error),
         "map code for the guest event waiter and peer");
 
-    const std::array<std::uint8_t, 8U> waiter_program{
-        0x61U,0x0AU,0x00U,0xD4U, // SVC #0x53: Lucid WaitEvent
-        0x21U,0x00U,0x00U,0xD4U  // SVC #0x01: Lucid ExitThread
+    const std::array<std::uint8_t, 20U> waiter_program{
+        0xE5U,0x03U,0x00U,0xAAU, // MOV X5,X0: preserve event handle.
+        0x61U,0x0AU,0x00U,0xD4U, // SVC #0x53: Lucid WaitEvent.
+        0xE0U,0x03U,0x05U,0xAAU, // MOV X0,X5.
+        0x41U,0x0BU,0x00U,0xD4U, // SVC #0x5A: Lucid CloseSyncHandle.
+        0x21U,0x00U,0x00U,0xD4U  // SVC #0x01: Lucid ExitThread.
     };
     const std::array<std::uint8_t, 4U> peer_program{
         0x00U,0x00U,0x00U,0x14U // B .
@@ -612,7 +615,7 @@ void test_guest_wait_event_blocks_and_retries_svc() {
         "schedule the guest thread with the highest priority");
 
     kernel::ThreadRunReport report{};
-    expect(runtime.run_current(1U, report, &error) &&
+    expect(runtime.run_current(2U, report, &error) &&
            runtime.current_thread_id() == peer,
         "guest WaitEvent SVC blocks on the event and dispatches the peer");
 
@@ -620,7 +623,7 @@ void test_guest_wait_event_blocks_and_retries_svc() {
     expect(runtime.get_thread(waiter, waiter_info) &&
            waiter_info.state == kernel::ThreadState::Blocked &&
            waiter_info.wait_key != 0U &&
-           waiter_info.context.program_counter == waiter_code,
+           waiter_info.context.program_counter == waiter_code + 4U,
         "preserve the blocked thread at its original SVC for retry");
 
     expect(runtime.signal_event(process, event, &error),
@@ -631,17 +634,14 @@ void test_guest_wait_event_blocks_and_retries_svc() {
     expect(runtime.yield_current(scheduled, &error) && scheduled == waiter,
         "scheduler selects the awakened higher-priority guest waiter");
 
-    expect(runtime.run_current(2U, report, &error) &&
+    expect(runtime.run_current(4U, report, &error) &&
            runtime.get_thread(waiter, waiter_info) &&
            waiter_info.state == kernel::ThreadState::Terminated &&
            waiter_info.context.x[0] == 0U &&
-           report.instructions_executed == 2U &&
-           runtime.current_thread_id() == peer,
-        "guest waiter retries WaitEvent successfully then exits through its SVC");
-
-    expect(runtime.close_handle(process, event) &&
+           report.instructions_executed == 4U &&
+           runtime.current_thread_id() == peer &&
            runtime.handle_count() == 0U,
-        "close the process-owned event handle after guest use");
+        "guest waiter retries WaitEvent, closes its event handle, then exits through SVCs");
 }
 
 void test_guest_memory_svc_maps_protects_and_unmaps() {
@@ -729,7 +729,7 @@ void test_guest_semaphore_and_mutex_svc_operations() {
                core::MemoryPermission::ReadWrite, &error),
         "map guest synchronization test code and stack");
 
-    const std::array<std::uint32_t, 19U> instructions{
+    const std::array<std::uint32_t, 23U> instructions{
         0xD2800020U, // MOVZ X0,#1: semaphore initial count.
         0xD2800041U, // MOVZ X1,#2: semaphore maximum count.
         0xD4000A81U, // SVC #0x54: Lucid CreateSemaphore.
@@ -748,6 +748,10 @@ void test_guest_semaphore_and_mutex_svc_operations() {
         0xD4000B01U, // SVC #0x58: Lucid LockMutex.
         0xAA0603E0U, // MOV X0,X6.
         0xD4000B21U, // SVC #0x59: Lucid UnlockMutex.
+        0xAA0503E0U, // MOV X0,X5.
+        0xD4000B41U, // SVC #0x5A: Lucid CloseSyncHandle.
+        0xAA0603E0U, // MOV X0,X6.
+        0xD4000B41U, // SVC #0x5A: Lucid CloseSyncHandle.
         0xD4000021U  // SVC #0x01: Lucid ExitThread.
     };
     std::array<std::uint8_t, instructions.size() * 4U> code{};
@@ -782,16 +786,12 @@ void test_guest_semaphore_and_mutex_svc_operations() {
     std::uint64_t semaphore_id = 0U;
     std::uint64_t mutex_id = 0U;
     expect(semaphore_handle != 0U && mutex_handle != 0U &&
-           runtime.resolve_handle(process, semaphore_handle,
+           !runtime.resolve_handle(process, semaphore_handle,
                kernel::KernelObjectType::Semaphore, semaphore_id) &&
-           runtime.resolve_handle(process, mutex_handle,
+           !runtime.resolve_handle(process, mutex_handle,
                kernel::KernelObjectType::Mutex, mutex_id) &&
-           info.context.x[0] == 0U,
-        "return valid process-owned synchronization handles and success status to guest code");
-    expect(runtime.close_handle(process, semaphore_handle) &&
-           runtime.close_handle(process, mutex_handle) &&
-           runtime.handle_count() == 0U,
-        "release semaphore and mutex handles after guest use");
+           info.context.x[0] == 0U && runtime.handle_count() == 0U,
+        "guest SVCs return valid handles, release permits, lock/unlock, and close synchronization objects");
 }
 
 } // namespace
