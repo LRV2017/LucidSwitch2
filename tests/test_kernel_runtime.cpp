@@ -705,8 +705,11 @@ void test_guest_memory_svc_maps_protects_and_unmaps() {
     std::array<std::uint8_t, 1U> byte{};
     expect(!runtime.read_process_memory(process, dynamic_base, byte, &error),
         "guest UnmapMemory removes the dynamic page from its own address space");
-    expect(runtime.get_thread(thread, *new kernel::ThreadInfo{}),
-        "retain the guest memory-management thread in the runtime");
+    kernel::ThreadInfo thread_info{};
+    expect(runtime.get_thread(thread, thread_info) &&
+           thread_info.state == kernel::ThreadState::Running &&
+           thread_info.context.x[0] == 0U,
+        "return success to the guest after unmapping its dynamic page");
 }
 
 } // namespace
