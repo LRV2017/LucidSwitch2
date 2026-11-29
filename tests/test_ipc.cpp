@@ -269,7 +269,7 @@ void test_handler_failure_is_bounded() {
 
 void test_kernel_ipc_bridge() {
     using namespace lucid::ipc;
-    kernel::Runtime runtime;
+    lucid::kernel::Runtime runtime;
     std::string error;
     std::uint32_t first_process = 0U;
     std::uint32_t second_process = 0U;
