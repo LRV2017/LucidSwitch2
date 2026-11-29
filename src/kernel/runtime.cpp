@@ -1,4 +1,5 @@
 #include "lucid/kernel/runtime.hpp"
+#include "lucid/arch/system_registers.hpp"
 
 #include <algorithm>
 
@@ -152,28 +153,140 @@ bool Runtime::run_current(core::MemoryBus& memory,
         set_error(error, "The current guest-thread state is invalid.");
         return false;
     }
+    return run_thread_with_services(found->second, memory,
+        shared_execution_caches_[found->second.process_id],
+        instruction_budget, report, error);
+}
 
-    const cpu::A64BlockRunReport execution = shared_execution_caches_[found->second.process_id].run(
-        found->second.context, memory, instruction_budget);
-    report.instructions_executed = execution.instructions_executed;
-    report.stop_reason = execution.stop_reason;
-    report.instruction_budget_exhausted = execution.instruction_budget_exhausted;
-    found->second.last_step_result = execution.stop_reason;
-
-    if (execution.stop_reason == cpu::StepResult::Halted) {
-        found->second.state = ThreadState::Terminated;
-        found->second.wait_key = 0U;
-        current_thread_id_ = 0U;
-        release_owned_mutexes(found->second.id);
-    } else if (execution.stop_reason == cpu::StepResult::UnsupportedInstruction ||
-               execution.stop_reason == cpu::StepResult::MemoryFault ||
-               execution.stop_reason == cpu::StepResult::MisalignedProgramCounter ||
-               execution.stop_reason == cpu::StepResult::SystemRegisterFault) {
-        found->second.state = ThreadState::Faulted;
-        found->second.wait_key = 0U;
-        current_thread_id_ = 0U;
-        release_owned_mutexes(found->second.id);
+bool Runtime::run_thread_with_services(ThreadInfo& thread,
+    core::MemoryBus& memory, cpu::A64BlockCache& cache,
+    const std::uint64_t instruction_budget, ThreadRunReport& report,
+    std::string* error) {
+    report = {};
+    if (instruction_budget == 0U) {
+        set_error(error, "The guest instruction budget must be nonzero.");
+        return false;
     }
+
+    std::uint64_t remaining = instruction_budget;
+    while (remaining != 0U && current_thread_id_ == thread.id &&
+           thread.state == ThreadState::Running) {
+        const cpu::A64BlockRunReport execution =
+            cache.run(thread.context, memory, remaining);
+        report.instructions_executed += execution.instructions_executed;
+        remaining -= execution.instructions_executed;
+        guest_tick_counter_ += execution.instructions_executed;
+        report.stop_reason = execution.stop_reason;
+        thread.last_step_result = execution.stop_reason;
+
+        if (execution.instructions_executed == 0U) break;
+
+        if (execution.stop_reason == cpu::StepResult::ExceptionTaken) {
+            auto& registers = thread.context.system_registers;
+            const std::uint64_t syndrome =
+                registers.read(arch::SystemRegister::ESR_EL1);
+            const std::uint64_t exception_class = (syndrome >> 26U) & 0x3FU;
+            const std::uint64_t saved_pstate =
+                registers.read(arch::SystemRegister::SPSR_EL1);
+            const bool guest_el0_svc =
+                registers.current_el() == 1U &&
+                exception_class == 0x15U &&
+                (saved_pstate & 0xFU) == 0U;
+
+            if (guest_el0_svc) {
+                const auto svc_number =
+                    static_cast<std::uint16_t>(syndrome & 0xFFFFU);
+                if (svc_number == SvcExitThread) {
+                    std::uint32_t next_thread = 0U;
+                    if (!terminate_current(next_thread, error)) return false;
+                    report.stop_reason = cpu::StepResult::Halted;
+                    report.instruction_budget_exhausted =
+                        report.instructions_executed >= instruction_budget;
+                    thread.last_step_result = cpu::StepResult::Halted;
+                    return true;
+                }
+
+                bool handled = true;
+                switch (svc_number) {
+                case SvcGetProcessId:
+                    thread.context.x[0] = thread.process_id;
+                    break;
+                case SvcGetThreadId:
+                    thread.context.x[0] = thread.id;
+                    break;
+                case SvcGetCurrentProcessorNumber:
+                    // This process runtime schedules one virtual CPU context.
+                    thread.context.x[0] = 0U;
+                    break;
+                case SvcGetSystemTick:
+                    // One virtual tick is retired for every executed guest instruction.
+                    thread.context.x[0] = guest_tick_counter_;
+                    break;
+                case SvcYieldThread:
+                    break;
+                default:
+                    handled = false;
+                    break;
+                }
+
+                if (handled) {
+                    std::uint64_t return_address = 0U;
+                    const arch::ExceptionRouter router;
+                    if (!router.return_from_exception(registers, return_address)) {
+                        thread.state = ThreadState::Faulted;
+                        thread.wait_key = 0U;
+                        current_thread_id_ = 0U;
+                        release_owned_mutexes(thread.id);
+                        report.stop_reason = cpu::StepResult::SystemRegisterFault;
+                        thread.last_step_result = report.stop_reason;
+                        report.instruction_budget_exhausted =
+                            report.instructions_executed >= instruction_budget;
+                        return true;
+                    }
+                    thread.context.restore_nzcv(saved_pstate);
+                    thread.context.program_counter = return_address;
+                    thread.last_step_result = cpu::StepResult::Executed;
+                    report.stop_reason = cpu::StepResult::Executed;
+
+                    if (svc_number == SvcYieldThread) {
+                        std::uint32_t next_thread = 0U;
+                        if (!yield_current(next_thread, error)) return false;
+                        if (next_thread != thread.id) {
+                            report.stop_reason = cpu::StepResult::Branch;
+                            report.instruction_budget_exhausted =
+                                report.instructions_executed >= instruction_budget;
+                            return true;
+                        }
+                    }
+                    continue;
+                }
+                // Unknown SVCs are left at the selected EL1 vector. The guest
+                // handler gets the opportunity to process them; none are
+                // silently reported as successful.
+            }
+        }
+
+        if (execution.stop_reason == cpu::StepResult::Halted) {
+            thread.state = ThreadState::Terminated;
+            thread.wait_key = 0U;
+            if (current_thread_id_ == thread.id) current_thread_id_ = 0U;
+            release_owned_mutexes(thread.id);
+            break;
+        }
+        if (execution.stop_reason == cpu::StepResult::UnsupportedInstruction ||
+            execution.stop_reason == cpu::StepResult::MemoryFault ||
+            execution.stop_reason == cpu::StepResult::MisalignedProgramCounter ||
+            execution.stop_reason == cpu::StepResult::SystemRegisterFault) {
+            thread.state = ThreadState::Faulted;
+            thread.wait_key = 0U;
+            if (current_thread_id_ == thread.id) current_thread_id_ = 0U;
+            release_owned_mutexes(thread.id);
+            break;
+        }
+    }
+
+    report.instruction_budget_exhausted =
+        report.instructions_executed >= instruction_budget;
     return true;
 }
 
@@ -417,42 +530,26 @@ bool Runtime::load_process_elf(const std::uint32_t process_id,
 
 
 bool Runtime::run_current(const std::uint64_t instruction_budget,
-    ThreadRunReport& report,std::string* error){
-    report={};
-    if(current_thread_id_==0U||instruction_budget==0U){
-        set_error(error,"Running a guest thread requires a scheduled thread and nonzero instruction budget.");
+    ThreadRunReport& report, std::string* error) {
+    report = {};
+    if (current_thread_id_ == 0U || instruction_budget == 0U) {
+        set_error(error, "Running a guest thread requires a scheduled thread and nonzero instruction budget.");
         return false;
     }
-    const auto thread=threads_.find(current_thread_id_);
-    if(thread==threads_.end()||thread->second.state!=ThreadState::Running||
-       !process_is_active(thread->second.process_id)){
-        set_error(error,"The current guest-thread state is invalid.");return false;
+    const auto thread = threads_.find(current_thread_id_);
+    if (thread == threads_.end() || thread->second.state != ThreadState::Running ||
+        !process_is_active(thread->second.process_id)) {
+        set_error(error, "The current guest-thread state is invalid.");
+        return false;
     }
-    const auto space=process_address_spaces_.find(thread->second.process_id);
-    if(space==process_address_spaces_.end()||space->second.memory==nullptr){
-        set_error(error,"The current process has no address space.");return false;
+    const auto space = process_address_spaces_.find(thread->second.process_id);
+    if (space == process_address_spaces_.end() || space->second.memory == nullptr) {
+        set_error(error, "The current process has no address space.");
+        return false;
     }
-    const cpu::A64BlockRunReport execution=process_execution_caches_[thread->second.process_id].run(
-        thread->second.context,*space->second.memory,instruction_budget);
-    report.instructions_executed=execution.instructions_executed;
-    report.stop_reason=execution.stop_reason;
-    report.instruction_budget_exhausted=execution.instruction_budget_exhausted;
-    thread->second.last_step_result=execution.stop_reason;
-    if(execution.stop_reason==cpu::StepResult::Halted){
-        thread->second.state=ThreadState::Terminated;
-        thread->second.wait_key=0U;
-        current_thread_id_=0U;
-        release_owned_mutexes(thread->second.id);
-    }else if(execution.stop_reason==cpu::StepResult::UnsupportedInstruction||
-             execution.stop_reason==cpu::StepResult::MemoryFault||
-             execution.stop_reason==cpu::StepResult::MisalignedProgramCounter||
-             execution.stop_reason==cpu::StepResult::SystemRegisterFault){
-        thread->second.state=ThreadState::Faulted;
-        thread->second.wait_key=0U;
-        current_thread_id_=0U;
-        release_owned_mutexes(thread->second.id);
-    }
-    return true;
+    return run_thread_with_services(thread->second, *space->second.memory,
+        process_execution_caches_[thread->second.process_id],
+        instruction_budget, report, error);
 }
 
 bool Runtime::create_handle(
