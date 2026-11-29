@@ -41,6 +41,8 @@ inline constexpr std::uint16_t SvcMapMemory = 0x60U;
 inline constexpr std::uint16_t SvcUnmapMemory = 0x61U;
 inline constexpr std::uint16_t SvcProtectMemory = 0x62U;
 inline constexpr std::uint16_t SvcCreateThread = 0x70U;
+inline constexpr std::uint16_t SvcCreateProcess = 0x71U;
+inline constexpr std::size_t MaximumGuestProcessImageBytes = 64U * 1024U * 1024U;
 
 inline constexpr std::size_t MaximumProcesses = 64U;
 inline constexpr std::size_t MaximumThreads = 256U;
