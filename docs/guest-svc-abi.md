@@ -48,6 +48,7 @@ process's `MemoryBus`; service code is not handed raw host pointers.
 | `0x57` | `CreateMutex` | `X0` recursive flag | Creates a mutex. `X0` returns the handle (or 0); `X1` returns status. |
 | `0x58` | `LockMutex` | `X0` mutex handle | Acquires the mutex and returns 0. If another thread owns it, this thread blocks and retries on wake-up. Invalid handles return 1. |
 | `0x59` | `UnlockMutex` | `X0` mutex handle | Releases one ownership level. `X0` returns 0 on success, 1 on failure. |
+| `0x5A` | `CloseSyncHandle` | `X0` event, semaphore, or mutex handle | Closes a process-owned synchronization handle. `X0` returns 0 on success, 1 on failure. Session handles must use `CloseSession`. |
 | `0x60` | `MapMemory` | `X0` base, `X1` size, `X2` permission bits (R=1, W=2, X=4) | Maps memory in the calling process. `X0` returns 0 on success, 1 on failure. Writable-executable mappings are rejected. |
 | `0x61` | `UnmapMemory` | `X0` base, `X1` size | Unmaps a process-owned region. `X0` returns 0 on success, 1 on failure. |
 | `0x62` | `ProtectMemory` | `X0` base, `X1` size, `X2` permission bits (R=1, W=2, X=4) | Changes permissions for a mapped region. `X0` returns 0 on success, 1 on failure. Writable-executable permissions are rejected. |
