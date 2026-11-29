@@ -324,10 +324,10 @@ void test_kernel_ipc_bridge() {
     expect(!bridge.close(second_process, first_handle, &error),
            "reject another process closing the first process's session handle");
 
-    kernel::ProcessInfo terminated{};
+    lucid::kernel::ProcessInfo terminated{};
     expect(bridge.terminate_process(first_process, &error) &&
            runtime.get_process(first_process, terminated) &&
-           terminated.state == kernel::ProcessState::Terminated &&
+           terminated.state == lucid::kernel::ProcessState::Terminated &&
            runtime.handle_count() == 1U && services.session_count() == 1U,
            "terminate a process and clean up all of its IPC sessions and handles");
     expect(!bridge.dispatch_message(first_process, first_handle,
