@@ -22,6 +22,8 @@ public:
     [[nodiscard]] bool close(
         std::uint32_t process_id, std::uint32_t handle,
         std::string* error = nullptr);
+    [[nodiscard]] bool terminate_process(
+        std::uint32_t process_id, std::string* error = nullptr);
     [[nodiscard]] bool dispatch(
         std::uint32_t process_id, std::uint32_t handle,
         const ParsedRequest& request, Response& response,
