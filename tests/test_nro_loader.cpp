@@ -238,12 +238,16 @@ void test_nro_process_runtime_relative_relocations() {
 
     kernel::ThreadRunReport report{};
     kernel::ThreadInfo thread_info{};
-    expect(runtime.run_current(4U, report, &error) &&
-           runtime.get_thread(thread, thread_info) &&
-           report.instructions_executed == 4U &&
-           thread_info.context.x[0] == image_base + 0xA0U &&
-           thread_info.state == kernel::ThreadState::Running,
-        "execute NRO code that reads the process-base-adjusted RELA pointer from BSS");
+    const bool executed = runtime.run_current(4U, report, &error) &&
+        runtime.get_thread(thread, thread_info);
+    expect(executed,
+        "run the relocated NRO guest thread through the process runtime");
+    expect(report.instructions_executed == 4U,
+        "retire all four instructions in the relocated NRO entry routine");
+    expect(thread_info.context.x[0] == image_base + 0xA0U,
+        "guest LDR reads the process-base-adjusted RELA pointer from BSS");
+    expect(thread_info.state == kernel::ThreadState::Running,
+        "keep the NRO guest thread runnable after its bounded execution");
     expect(runtime.terminate_process(process, &error),
         "clean up the relocated NRO process");
 }
