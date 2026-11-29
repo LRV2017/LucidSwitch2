@@ -23,6 +23,9 @@ struct NsoLoadInfo {
     std::uint64_t rodata_address{};
     std::uint64_t data_address{};
     std::uint64_t bss_address{};
+    std::uint64_t stack_address{};
+    std::uint64_t stack_pointer{};
+    std::size_t stack_size{};
     std::uint64_t image_memory_bytes{};
     std::uint32_t loaded_segments{};
     bool execute_only{};
@@ -47,7 +50,7 @@ public:
     [[nodiscard]] bool unload(
         core::MemoryBus& memory,
         NsoLoadInfo& info,
-        std::string* error = nullptr) const noexcept;
+        std::string* error = nullptr) const;
 };
 
 } // namespace lucid::switchfmt
