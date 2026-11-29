@@ -90,6 +90,19 @@ jobs:
           grep -q 'guest SVC closed the session' build/guest-ipc-demo.txt
         shell: bash
 
+      - name: Verify NSO LZ4 loading and guest execution
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            LUCID_BIN="./build/Release/lucidswitch2.exe"
+          else
+            LUCID_BIN="./build/lucidswitch2"
+          fi
+          "$LUCID_BIN" --nso-loader-demo > build/nso-loader-demo.txt
+          grep -q 'text section decompressed from an NSO LZ4 block' build/nso-loader-demo.txt
+          grep -q 'flagged NSO text SHA-256 verified' build/nso-loader-demo.txt
+          grep -q 'guest A64 instructions executed through the process runtime' build/nso-loader-demo.txt
+        shell: bash
+
       - name: Run bounded CPU demo
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
