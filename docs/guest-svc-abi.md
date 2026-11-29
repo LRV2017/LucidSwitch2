@@ -53,6 +53,7 @@ process's `MemoryBus`; service code is not handed raw host pointers.
 | `0x61` | `UnmapMemory` | `X0` base, `X1` size | Unmaps a process-owned region. `X0` returns 0 on success, 1 on failure. |
 | `0x62` | `ProtectMemory` | `X0` base, `X1` size, `X2` permission bits (R=1, W=2, X=4) | Changes permissions for a mapped region. `X0` returns 0 on success, 1 on failure. Writable-executable permissions are rejected. |
 | `0x70` | `CreateThread` | `X0` entry PC, `X1` argument, `X2` stack pointer, `X3` priority (0-63) | Creates a ready thread in the calling process. The entry must be executable, the stack pointer 16-byte aligned with a writable byte below its top, and the priority in range. `X0` returns the new thread ID (or 0); `X1` returns status. The scheduler runs it after a yield or when the current thread exits.
+| `0x71` | `CreateProcess` | `X0` ELF pointer, `X1` ELF size (1-64 MiB), `X2` stack base, `X3` stack size, `X4` process-name pointer, `X5` name length (1-64 printable ASCII), `X6` initial-thread priority (0-63) | Creates a new process from a bounded static AArch64 ELF already present in the caller's readable memory. The child receives its own address space, mapped ELF segments, stack and initial thread. `X0` returns process ID, `X1` main thread ID, `X2` entry point, and `X3` status (0 success, 1 failure). The child thread becomes eligible for scheduler dispatch; the parent may yield to it. |
 
 The numeric values for `0x10` and `0x1E` preserve the two calls already
 exposed by the single-session emulator. The additional calls are Lucid-private
