@@ -12,7 +12,6 @@ namespace lucid::switchfmt {
 namespace {
 
 constexpr std::uint64_t MaximumGuestVirtualAddress = 1ULL << 48U;
-constexpr std::uint32_t NsoZstdFlag = 1U << 7U;
 
 void set_error(std::string* error, const char* message) {
     if (error != nullptr) *error = message;
