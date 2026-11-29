@@ -1,5 +1,7 @@
 #include "lucid/kernel/runtime.hpp"
 #include "lucid/arch/system_registers.hpp"
+#include "lucid/ipc/kernel_bridge.hpp"
+#include <vector>
 
 #include <algorithm>
 
@@ -13,6 +15,15 @@ void set_error(std::string* error, const char* message) {
     if (error != nullptr) *error = message;
 }
 } // namespace
+
+void Runtime::attach_ipc_bridge(ipc::KernelIpcBridge* bridge) noexcept {
+    ipc_bridge_ = bridge;
+}
+
+void Runtime::detach_ipc_bridge(
+    const ipc::KernelIpcBridge* bridge) noexcept {
+    if (ipc_bridge_ == bridge) ipc_bridge_ = nullptr;
+}
 
 bool Runtime::process_is_active(const std::uint32_t id) const noexcept {
     const auto found = processes_.find(id);
@@ -222,6 +233,93 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                     break;
                 case SvcYieldThread:
                     break;
+                case SvcConnectToService: {
+                    const std::uint64_t name_address = thread.context.x[0];
+                    const std::uint64_t name_length = thread.context.x[1];
+                    std::uint32_t session_handle = 0U;
+                    std::string bridge_error;
+                    bool connected = false;
+                    if (ipc_bridge_ != nullptr && name_length > 0U &&
+                        name_length <= 8U &&
+                        memory.can_access(name_address,
+                            static_cast<std::size_t>(name_length),
+                            core::MemoryPermission::Read)) {
+                        std::vector<std::uint8_t> name_bytes(
+                            static_cast<std::size_t>(name_length));
+                        if (memory.read(name_address, name_bytes, &bridge_error)) {
+                            std::string service_name;
+                            service_name.reserve(name_bytes.size());
+                            for (const std::uint8_t byte : name_bytes)
+                                service_name.push_back(static_cast<char>(byte));
+                            connected = ipc_bridge_->connect(thread.process_id,
+                                service_name, session_handle, &bridge_error);
+                        }
+                    }
+                    thread.context.x[0] = connected ? session_handle : 0U;
+                    thread.context.x[1] = connected ? 0U : 1U;
+                    break;
+                }
+                case SvcSendSyncRequest: {
+                    constexpr std::uint64_t MaximumGuestMessage =
+                        static_cast<std::uint64_t>(
+                            ipc::MaximumCmifPayloadSize) + 64U;
+                    const std::uint32_t session_handle =
+                        static_cast<std::uint32_t>(thread.context.x[0]);
+                    const std::uint64_t request_address = thread.context.x[1];
+                    const std::uint64_t request_size = thread.context.x[2];
+                    const std::uint64_t response_address = thread.context.x[3];
+                    const std::uint64_t response_capacity = thread.context.x[4];
+                    std::uint64_t result_code = 1U;
+                    std::uint64_t response_size = 0U;
+
+                    if (ipc_bridge_ != nullptr && request_size > 0U &&
+                        request_size <= MaximumGuestMessage &&
+                        request_size <= static_cast<std::uint64_t>(
+                            std::numeric_limits<std::size_t>::max()) &&
+                        response_capacity <= static_cast<std::uint64_t>(
+                            std::numeric_limits<std::size_t>::max())) {
+                        std::vector<std::uint8_t> request(
+                            static_cast<std::size_t>(request_size));
+                        std::string bridge_error;
+                        if (memory.read(request_address, request, &bridge_error)) {
+                            std::vector<std::uint8_t> response;
+                            if (ipc_bridge_->dispatch_message(thread.process_id,
+                                    session_handle, request, response, &bridge_error)) {
+                                if (response.size() >
+                                    static_cast<std::size_t>(response_capacity)) {
+                                    result_code = 3U;
+                                } else if (!memory.write(response_address,
+                                        std::span<const std::uint8_t>(
+                                            response.data(), response.size()),
+                                        &bridge_error)) {
+                                    result_code = 2U;
+                                } else {
+                                    result_code = 0U;
+                                    response_size = response.size();
+                                }
+                            }
+                        } else {
+                            result_code = 2U;
+                        }
+                    } else if (response_capacity >
+                               static_cast<std::uint64_t>(
+                                   std::numeric_limits<std::size_t>::max())) {
+                        result_code = 2U;
+                    }
+
+                    thread.context.x[0] = result_code;
+                    thread.context.x[1] = response_size;
+                    break;
+                }
+                case SvcCloseSession: {
+                    std::string bridge_error;
+                    const bool closed = ipc_bridge_ != nullptr &&
+                        ipc_bridge_->close(thread.process_id,
+                            static_cast<std::uint32_t>(thread.context.x[0]),
+                            &bridge_error);
+                    thread.context.x[0] = closed ? 0U : 1U;
+                    break;
+                }
                 default:
                     handled = false;
                     break;
@@ -379,6 +477,8 @@ bool Runtime::terminate_process(
         return false;
     }
     if (process->second.state == ProcessState::Terminated) return true;
+    if (ipc_bridge_ != nullptr)
+        (void)ipc_bridge_->close_process_sessions(process_id);
     process->second.state = ProcessState::Terminated;
     for (auto& [id, thread] : threads_) {
         (void)id;
