@@ -1,5 +1,7 @@
 #include "lucid/core/emulator.hpp"
 #include "lucid/kernel/runtime.hpp"
+#include "lucid/ipc/cmif.hpp"
+#include "lucid/ipc/kernel_bridge.hpp"
 #include "lucid/cpu/block_cache.hpp"
 #include "lucid/core/memory_bus.hpp"
 #include "lucid/gpu/vulkan_backend.hpp"
@@ -28,7 +30,7 @@
 #include <vector>
 
 namespace {
-constexpr const char* kVersion = "0.36.0";
+constexpr const char* kVersion = "0.37.0";
 constexpr std::uint64_t kDemoBase = 0x1000U;
 constexpr std::uint64_t kDemoInstructionBudget = 16U;
 constexpr std::uint64_t kDefaultHomebrewBudget = 100000U;
@@ -51,6 +53,7 @@ void print_help() {
         << "  lucidswitch2 --gpu-info   Check optional Vulkan device support\n"
         << "  lucidswitch2 --switch2-cpu-demo  Run the Switch 2 eight-core CPU-context demo\n"
         << "  lucidswitch2 --kernel-svc-demo  Run guest process/thread SVC integration demo\n"
+        << "  lucidswitch2 --guest-ipc-demo  Run a guest HIPC/CMIF round-trip demo\n"
         << "  lucidswitch2 --graphics-demo [--window] [--vulkan]  Render an original test scene\n"
         << "  lucidswitch2 --create-homebrew-sample <output.lxp>\n"
         << "  lucidswitch2 --inspect-homebrew <program.lxp>\n"
@@ -698,6 +701,160 @@ int run_homebrew(const std::filesystem::path& path,
 }
 
 
+int run_guest_ipc_demo() {
+    using namespace lucid;
+    constexpr std::uint64_t code_base = 0x1000U;
+    constexpr std::uint64_t name_base = 0x2000U;
+    constexpr std::uint64_t request_base = 0x3000U;
+    constexpr std::uint64_t response_base = 0x4000U;
+    constexpr std::uint64_t stack_base = 0x5000U;
+    constexpr std::size_t page_size = 0x1000U;
+
+    kernel::Runtime runtime;
+    ipc::ServiceManager services;
+    std::string error;
+    std::uint32_t process = 0U;
+    if (!runtime.create_process("lucid-guest-ipc-demo", process, &error)) {
+        std::cerr << "Could not create guest IPC process: " << error << "\n";
+        return 1;
+    }
+
+    if (!services.register_service("echo", &error) ||
+        !services.register_command("echo", 7U,
+            [](std::span<const std::uint8_t> input,
+               std::vector<std::uint8_t>& output,
+               std::uint32_t& result, std::string*) {
+                output.assign(input.begin(), input.end());
+                result = 0U;
+                return true;
+            }, &error)) {
+        std::cerr << "Could not register guest echo service: " << error << "\n";
+        (void)runtime.terminate_process(process);
+        return 1;
+    }
+    ipc::KernelIpcBridge bridge(runtime, services);
+
+    if (!runtime.map_process_region(process, code_base, page_size,
+            core::MemoryPermission::ReadWrite, &error) ||
+        !runtime.map_process_region(process, name_base, page_size,
+            core::MemoryPermission::ReadWrite, &error) ||
+        !runtime.map_process_region(process, request_base, page_size,
+            core::MemoryPermission::ReadWrite, &error) ||
+        !runtime.map_process_region(process, response_base, page_size,
+            core::MemoryPermission::ReadWrite, &error) ||
+        !runtime.map_process_region(process, stack_base, page_size,
+            core::MemoryPermission::ReadWrite, &error)) {
+        std::cerr << "Could not map guest IPC buffers: " << error << "\n";
+        (void)runtime.terminate_process(process);
+        return 1;
+    }
+
+    constexpr std::array<std::uint8_t, 4U> service_name{'e','c','h','o'};
+    std::array<std::uint8_t, 40U> request{};
+    const auto put32 = [&request](const std::size_t offset,
+                                  const std::uint32_t value) {
+        request[offset] = static_cast<std::uint8_t>(value & 0xFFU);
+        request[offset + 1U] = static_cast<std::uint8_t>((value >> 8U) & 0xFFU);
+        request[offset + 2U] = static_cast<std::uint8_t>((value >> 16U) & 0xFFU);
+        request[offset + 3U] = static_cast<std::uint8_t>((value >> 24U) & 0xFFU);
+    };
+    put32(0U, 4U);                 // HIPC Request command.
+    put32(4U, 8U);                 // Eight raw-data words.
+    put32(16U, ipc::CmifInputMagic);
+    put32(20U, 0U);                // CMIF version.
+    put32(24U, 7U);                // Echo method.
+    put32(28U, 0x12345678U);       // Request token.
+    put32(32U, 0xAABBCCDDU);       // Echo payload.
+    put32(36U, 0x01020304U);
+
+    if (!runtime.write_process_memory(process, name_base, service_name, &error) ||
+        !runtime.protect_process_region(process, name_base, page_size,
+            core::MemoryPermission::Read, &error) ||
+        !runtime.write_process_memory(process, request_base, request, &error)) {
+        std::cerr << "Could not prepare guest IPC input: " << error << "\n";
+        (void)runtime.terminate_process(process);
+        return 1;
+    }
+
+    constexpr std::array<std::uint32_t, 13U> words{
+        0xD2840000U, // MOVZ X0,#0x2000: service-name pointer.
+        0xD2800081U, // MOVZ X1,#4: service-name length.
+        0xD4000841U, // SVC #0x42: ConnectToService.
+        0xAA0003E5U, // MOV X5,X0: preserve session handle.
+        0xAA0503E0U, // MOV X0,X5.
+        0xD2860001U, // MOVZ X1,#0x3000: request pointer.
+        0xD2800502U, // MOVZ X2,#40: request size.
+        0xD2880003U, // MOVZ X3,#0x4000: response pointer.
+        0xD2801004U, // MOVZ X4,#128: response capacity.
+        0xD4000801U, // SVC #0x40: SendSyncRequest.
+        0xAA0503E0U, // MOV X0,X5.
+        0xD4000821U, // SVC #0x41: CloseSession.
+        0x14000000U  // B .
+    };
+    std::array<std::uint8_t, words.size() * 4U> code{};
+    for (std::size_t index = 0U; index < words.size(); ++index) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte) {
+            code[index * 4U + byte] = static_cast<std::uint8_t>(
+                (words[index] >> (byte * 8U)) & 0xFFU);
+        }
+    }
+    if (!runtime.write_process_memory(process, code_base, code, &error) ||
+        !runtime.protect_process_region(process, code_base, page_size,
+            core::MemoryPermission::Read | core::MemoryPermission::Execute,
+            &error)) {
+        std::cerr << "Could not prepare guest IPC caller: " << error << "\n";
+        (void)runtime.terminate_process(process);
+        return 1;
+    }
+
+    std::uint32_t thread = 0U;
+    std::uint32_t scheduled = 0U;
+    if (!runtime.create_thread(process, code_base, stack_base + page_size,
+            10U, 0U, thread, &error) ||
+        !runtime.schedule_next(scheduled, &error) || scheduled != thread) {
+        std::cerr << "Could not schedule guest IPC caller: " << error << "\n";
+        (void)runtime.terminate_process(process);
+        return 1;
+    }
+
+    kernel::ThreadRunReport report{};
+    kernel::ThreadInfo info{};
+    std::array<std::uint8_t, 24U> response{};
+    const bool executed =
+        runtime.run_current(words.size(), report, &error) &&
+        runtime.get_thread(thread, info) &&
+        runtime.read_process_memory(process, response_base, response, &error);
+    const bool response_valid = executed &&
+        report.instructions_executed == words.size() &&
+        info.context.x[0] == 0U && info.context.x[1] == response.size() &&
+        info.context.system_registers.current_el() == 0U &&
+        response[0] == 0x53U && response[1] == 0x46U &&
+        response[2] == 0x43U && response[3] == 0x4FU &&
+        response[8] == 0U && response[12] == 0x78U &&
+        response[13] == 0x56U && response[14] == 0x34U &&
+        response[15] == 0x12U && response[16] == 0xDDU &&
+        response[17] == 0xCCU && response[20] == 0x04U &&
+        runtime.handle_count() == 0U && services.session_count() == 0U;
+    if (!response_valid) {
+        std::cerr << "Guest HIPC/CMIF round trip failed";
+        if (!error.empty()) std::cerr << ": " << error;
+        std::cerr << "\n";
+        (void)runtime.terminate_process(process);
+        return 1;
+    }
+
+    std::cout << "Guest HIPC/CMIF service round trip\n"
+              << "  Process ID: " << process << "\n"
+              << "  Guest instructions retired: " << report.instructions_executed << "\n"
+              << "  CMIF response bytes: " << response.size() << "\n"
+              << "[PASS] guest SVC opened the echo service and received a process-owned session handle\n"
+              << "[PASS] guest SVC parsed HIPC/CMIF, dispatched the command and wrote SFCO into guest memory\n"
+              << "[PASS] guest SVC closed the session and released the kernel handle\n"
+              << "ABI note: raw-data-only Lucid IPC test ABI; not Horizon service compatibility.\n";
+    (void)runtime.terminate_process(process);
+    return 0;
+}
+
 int run_guest_kernel_svc_demo() {
     using namespace lucid;
     constexpr std::uint64_t code_base = 0x10000U;
@@ -815,6 +972,7 @@ int run_interactive_menu() {
                   << "  5. Show Switch and Switch 2 compatibility status\n"
                   << "  6. Create and run the built-in homebrew test program\n"
                   << "  7. Run guest process/thread SVC integration demo\n"
+                  << "  8. Run guest HIPC/CMIF IPC round-trip demo\n"
                   << "  0. Exit\n"
                   << "\nSelect an option: " << std::flush;
 
@@ -843,8 +1001,10 @@ int run_interactive_menu() {
             if (result == 0) result = run_homebrew(sample_path, 3U);
         } else if (choice == "7") {
             result = run_guest_kernel_svc_demo();
+        } else if (choice == "8") {
+            result = run_guest_ipc_demo();
         } else {
-            std::cout << "Unknown selection. Enter a number from 0 to 7.\n";
+            std::cout << "Unknown selection. Enter a number from 0 to 8.\n";
             continue;
         }
 
@@ -876,6 +1036,7 @@ int main(int argc, char* argv[]) {
     if (command == "--gpu-info") return run_gpu_info();
     if (command == "--switch2-cpu-demo") return run_switch2_cpu_demo();
     if (command == "--kernel-svc-demo") return run_guest_kernel_svc_demo();
+    if (command == "--guest-ipc-demo") return run_guest_ipc_demo();
     if (command == "--graphics-demo") {
         bool use_window = false;
         bool force_vulkan = false;
