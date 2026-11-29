@@ -321,6 +321,84 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                     thread.context.x[1] = response_size;
                     break;
                 }
+                case SvcCreateProcess: {
+                    const std::uint64_t image_address = thread.context.x[0];
+                    const std::uint64_t image_size = thread.context.x[1];
+                    const std::uint64_t stack_base = thread.context.x[2];
+                    const std::uint64_t stack_size = thread.context.x[3];
+                    const std::uint64_t name_address = thread.context.x[4];
+                    const std::uint64_t name_length = thread.context.x[5];
+                    const std::uint64_t raw_priority = thread.context.x[6];
+
+                    std::uint32_t child_process_id = 0U;
+                    std::uint32_t child_thread_id = 0U;
+                    switch2::HomebrewElfLoadInfo loaded_image{};
+                    std::string child_name;
+                    std::vector<std::uint8_t> child_image;
+                    bool prepared = false;
+
+                    const bool valid_arguments =
+                        image_size > 0U &&
+                        image_size <= MaximumGuestProcessImageBytes &&
+                        image_size <= static_cast<std::uint64_t>(
+                            std::numeric_limits<std::size_t>::max()) &&
+                        stack_size > 0U &&
+                        stack_size <= static_cast<std::uint64_t>(
+                            std::numeric_limits<std::size_t>::max()) &&
+                        stack_base <= std::numeric_limits<std::uint64_t>::max() -
+                            stack_size &&
+                        name_length > 0U && name_length <= 64U &&
+                        raw_priority <= 63U &&
+                        memory.can_access(image_address,
+                            static_cast<std::size_t>(image_size),
+                            core::MemoryPermission::Read) &&
+                        memory.can_access(name_address,
+                            static_cast<std::size_t>(name_length),
+                            core::MemoryPermission::Read);
+
+                    if (valid_arguments) {
+                        try {
+                            child_image.resize(static_cast<std::size_t>(image_size));
+                            std::vector<std::uint8_t> name_bytes(
+                                static_cast<std::size_t>(name_length));
+                            if (memory.read(image_address, child_image, nullptr) &&
+                                memory.read(name_address, name_bytes, nullptr)) {
+                                const bool printable_name =
+                                    std::all_of(name_bytes.begin(), name_bytes.end(),
+                                        [](const std::uint8_t value) {
+                                            return value >= 0x21U && value <= 0x7EU;
+                                        });
+                                if (printable_name) {
+                                    child_name.assign(name_bytes.begin(), name_bytes.end());
+                                    prepared = true;
+                                }
+                            }
+                        } catch (const std::bad_alloc&) {
+                            prepared = false;
+                        }
+                    }
+
+                    bool created = false;
+                    if (prepared &&
+                        create_process(child_name, child_process_id, nullptr) &&
+                        load_process_elf(child_process_id, child_image,
+                            stack_base, static_cast<std::size_t>(stack_size),
+                            loaded_image, nullptr) &&
+                        create_thread(child_process_id, loaded_image.entry_point,
+                            stack_base + stack_size,
+                            static_cast<std::uint8_t>(raw_priority), 0U,
+                            child_thread_id, nullptr)) {
+                        created = true;
+                    }
+                    if (!created && child_process_id != 0U)
+                        (void)terminate_process(child_process_id, nullptr);
+
+                    thread.context.x[0] = created ? child_process_id : 0U;
+                    thread.context.x[1] = created ? child_thread_id : 0U;
+                    thread.context.x[2] = created ? loaded_image.entry_point : 0U;
+                    thread.context.x[3] = created ? 0U : 1U;
+                    break;
+                }
                 case SvcCreateThread: {
                     const std::uint64_t entry_point = thread.context.x[0];
                     const std::uint64_t argument = thread.context.x[1];
