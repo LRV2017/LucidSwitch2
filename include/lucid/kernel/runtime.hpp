@@ -10,6 +10,8 @@
 #include <span>
 #include <string>
 
+namespace lucid::ipc { class KernelIpcBridge; }
+
 namespace lucid::kernel {
 
 // Private, documented Lucid test ABI. These SVC numbers are NOT Horizon ABI numbers.
@@ -19,6 +21,9 @@ inline constexpr std::uint16_t SvcGetThreadId = 0x03U;
 inline constexpr std::uint16_t SvcYieldThread = 0x04U;
 inline constexpr std::uint16_t SvcGetCurrentProcessorNumber = 0x10U;
 inline constexpr std::uint16_t SvcGetSystemTick = 0x1EU;
+inline constexpr std::uint16_t SvcSendSyncRequest = 0x40U;
+inline constexpr std::uint16_t SvcCloseSession = 0x41U;
+inline constexpr std::uint16_t SvcConnectToService = 0x42U;
 
 inline constexpr std::size_t MaximumProcesses = 64U;
 inline constexpr std::size_t MaximumThreads = 256U;
@@ -65,6 +70,9 @@ struct HandleInfo {
 // This is not a Horizon OS implementation or a binary-compatible kernel.
 class Runtime final {
 public:
+    void attach_ipc_bridge(ipc::KernelIpcBridge* bridge) noexcept;
+    void detach_ipc_bridge(const ipc::KernelIpcBridge* bridge) noexcept;
+
     [[nodiscard]] bool create_process(
         const std::string& name, std::uint32_t& process_id,
         std::string* error = nullptr);
@@ -209,6 +217,7 @@ private:
     std::uint64_t next_ready_order_{1U};
     std::uint64_t next_sync_object_id_{0x8000000000000001ULL};
     std::uint64_t guest_tick_counter_{};
+    ipc::KernelIpcBridge* ipc_bridge_{};
 };
 
 } // namespace lucid::kernel
