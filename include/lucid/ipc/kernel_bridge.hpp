@@ -15,6 +15,7 @@ namespace lucid::ipc {
 class KernelIpcBridge final {
 public:
     KernelIpcBridge(kernel::Runtime& runtime, ServiceManager& services) noexcept;
+    ~KernelIpcBridge();
 
     [[nodiscard]] bool connect(
         std::uint32_t process_id, std::string_view service_name,
@@ -22,6 +23,8 @@ public:
     [[nodiscard]] bool close(
         std::uint32_t process_id, std::uint32_t handle,
         std::string* error = nullptr);
+    [[nodiscard]] std::size_t close_process_sessions(
+        std::uint32_t process_id) noexcept;
     [[nodiscard]] bool terminate_process(
         std::uint32_t process_id, std::string* error = nullptr);
     [[nodiscard]] bool dispatch(
