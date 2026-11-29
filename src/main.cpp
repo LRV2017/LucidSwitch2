@@ -28,7 +28,7 @@
 #include <vector>
 
 namespace {
-constexpr const char* kVersion = "0.34.0";
+constexpr const char* kVersion = "0.35.0";
 constexpr std::uint64_t kDemoBase = 0x1000U;
 constexpr std::uint64_t kDemoInstructionBudget = 16U;
 constexpr std::uint64_t kDefaultHomebrewBudget = 100000U;
@@ -42,6 +42,8 @@ void print_help() {
         << "LucidSwitch2 " << kVersion << "\n"
         << "Clean-room console emulation research scaffold\n\n"
         << "Usage:\n"
+        << "  lucidswitch2              Open the interactive launcher menu\n"
+        << "  lucidswitch2 --menu       Open the interactive launcher menu\n"
         << "  lucidswitch2 --help       Show this help\n"
         << "  lucidswitch2 --version    Show version\n"
         << "  lucidswitch2 --self-test  Run memory and CPU smoke checks\n"
@@ -693,14 +695,77 @@ int run_homebrew(const std::filesystem::path& path,
               << "The session is paused at the host instruction budget; no guest OS or console API is present.\n";
     return 0;
 }
+
+void wait_for_menu_enter() {
+    std::cout << "\nPress Enter to return to the launcher...";
+    std::string ignored;
+    (void)std::getline(std::cin, ignored);
+}
+
+int run_interactive_menu() {
+    const std::filesystem::path sample_path{"lucid_sample.lxp"};
+    std::cout << "==============================================\n"
+              << "             LucidSwitch2 " << kVersion << "\n"
+              << "             Interactive Launcher\n"
+              << "==============================================\n"
+              << "This is an experimental emulator research build.\n"
+              << "It does NOT currently launch retail Switch or Switch 2 games.\n"
+              << "Choose a working diagnostic or demo below.\n";
+
+    for (;;) {
+        std::cout << "\n"
+                  << "  1. Run emulator self-check\n"
+                  << "  2. Run eight-core Switch 2 CPU demo\n"
+                  << "  3. Run graphics renderer demo\n"
+                  << "  4. Check GPU/Vulkan support\n"
+                  << "  5. Show Switch and Switch 2 compatibility status\n"
+                  << "  6. Create and run the built-in homebrew test program\n"
+                  << "  0. Exit\n"
+                  << "\nSelect an option: " << std::flush;
+
+        std::string choice;
+        if (!std::getline(std::cin, choice)) {
+            std::cout << "\nInput closed. Exiting LucidSwitch2.\n";
+            return 0;
+        }
+
+        int result = 0;
+        if (choice == "0" || choice == "q" || choice == "Q") {
+            std::cout << "Exiting LucidSwitch2.\n";
+            return 0;
+        } else if (choice == "1") {
+            result = run_synthetic_demo(true);
+        } else if (choice == "2") {
+            result = run_switch2_cpu_demo();
+        } else if (choice == "3") {
+            result = run_graphics_demo(false, false);
+        } else if (choice == "4") {
+            result = run_gpu_info();
+        } else if (choice == "5") {
+            result = run_compatibility_report("all");
+        } else if (choice == "6") {
+            result = create_homebrew_sample(sample_path);
+            if (result == 0) result = run_homebrew(sample_path, 3U);
+        } else {
+            std::cout << "Unknown selection. Enter a number from 0 to 6.\n";
+            continue;
+        }
+
+        if (result != 0) {
+            std::cout << "\nThe selected operation ended with exit code "
+                      << result << ". See the error above.\n";
+        }
+        wait_for_menu_enter();
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
-    if (argc < 2) {
-        print_help();
-        return 0;
-    }
+    if (argc < 2) return run_interactive_menu();
     const std::string command = argv[1];
+    if (command == "--menu" || command == "--interactive")
+        return run_interactive_menu();
     if (command == "--help" || command == "-h") {
         print_help();
         return 0;
