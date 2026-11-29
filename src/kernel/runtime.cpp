@@ -216,6 +216,8 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                 }
 
                 bool handled = true;
+                bool should_block = false;
+                std::uint64_t blocked_wait_key = 0U;
                 switch (svc_number) {
                 case SvcGetProcessId:
                     thread.context.x[0] = thread.process_id;
@@ -320,6 +322,178 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                     thread.context.x[0] = closed ? 0U : 1U;
                     break;
                 }
+                case SvcCreateEvent: {
+                    std::uint32_t handle = 0U;
+                    std::string sync_error;
+                    const bool created = create_event(thread.process_id,
+                        thread.context.x[0] != 0U,
+                        thread.context.x[1] != 0U, handle, &sync_error);
+                    thread.context.x[0] = created ? handle : 0U;
+                    thread.context.x[1] = created ? 0U : 1U;
+                    break;
+                }
+                case SvcSignalEvent: {
+                    std::string sync_error;
+                    const bool signaled = signal_event(thread.process_id,
+                        static_cast<std::uint32_t>(thread.context.x[0]),
+                        &sync_error);
+                    thread.context.x[0] = signaled ? 0U : 1U;
+                    break;
+                }
+                case SvcClearEvent: {
+                    std::string sync_error;
+                    const bool cleared = clear_event(thread.process_id,
+                        static_cast<std::uint32_t>(thread.context.x[0]),
+                        &sync_error);
+                    thread.context.x[0] = cleared ? 0U : 1U;
+                    break;
+                }
+                case SvcWaitEvent: {
+                    const auto handle =
+                        static_cast<std::uint32_t>(thread.context.x[0]);
+                    bool signaled = false;
+                    std::string sync_error;
+                    if (!try_wait_event(thread.process_id, handle,
+                                        signaled, &sync_error)) {
+                        thread.context.x[0] = 1U;
+                        break;
+                    }
+                    if (signaled) {
+                        thread.context.x[0] = 0U;
+                        break;
+                    }
+                    if (resolve_handle(thread.process_id, handle,
+                            KernelObjectType::Event, blocked_wait_key)) {
+                        should_block = true;
+                    } else {
+                        thread.context.x[0] = 1U;
+                    }
+                    break;
+                }
+                case SvcCreateSemaphore: {
+                    std::uint32_t handle = 0U;
+                    std::string sync_error;
+                    const auto initial_count =
+                        static_cast<std::uint32_t>(thread.context.x[0]);
+                    const auto maximum_count =
+                        static_cast<std::uint32_t>(thread.context.x[1]);
+                    const bool created = create_semaphore(thread.process_id,
+                        initial_count, maximum_count, handle, &sync_error);
+                    thread.context.x[0] = created ? handle : 0U;
+                    thread.context.x[1] = created ? 0U : 1U;
+                    break;
+                }
+                case SvcReleaseSemaphore: {
+                    std::uint32_t previous_count = 0U;
+                    std::string sync_error;
+                    const bool released = release_semaphore(thread.process_id,
+                        static_cast<std::uint32_t>(thread.context.x[0]),
+                        static_cast<std::uint32_t>(thread.context.x[1]),
+                        previous_count, &sync_error);
+                    thread.context.x[0] = released ? previous_count : 0U;
+                    thread.context.x[1] = released ? 0U : 1U;
+                    break;
+                }
+                case SvcWaitSemaphore: {
+                    const auto handle =
+                        static_cast<std::uint32_t>(thread.context.x[0]);
+                    bool acquired = false;
+                    std::string sync_error;
+                    if (!try_wait_semaphore(thread.process_id, handle,
+                                            acquired, &sync_error)) {
+                        thread.context.x[0] = 1U;
+                        break;
+                    }
+                    if (acquired) {
+                        thread.context.x[0] = 0U;
+                        break;
+                    }
+                    if (resolve_handle(thread.process_id, handle,
+                            KernelObjectType::Semaphore, blocked_wait_key)) {
+                        should_block = true;
+                    } else {
+                        thread.context.x[0] = 1U;
+                    }
+                    break;
+                }
+                case SvcCreateMutex: {
+                    std::uint32_t handle = 0U;
+                    std::string sync_error;
+                    const bool created = create_mutex(thread.process_id,
+                        thread.context.x[0] != 0U, handle, &sync_error);
+                    thread.context.x[0] = created ? handle : 0U;
+                    thread.context.x[1] = created ? 0U : 1U;
+                    break;
+                }
+                case SvcLockMutex: {
+                    const auto handle =
+                        static_cast<std::uint32_t>(thread.context.x[0]);
+                    bool acquired = false;
+                    std::string sync_error;
+                    if (!try_lock_mutex(thread.process_id, handle, thread.id,
+                                        acquired, &sync_error)) {
+                        thread.context.x[0] = 1U;
+                        break;
+                    }
+                    if (acquired) {
+                        thread.context.x[0] = 0U;
+                        break;
+                    }
+                    if (resolve_handle(thread.process_id, handle,
+                            KernelObjectType::Mutex, blocked_wait_key)) {
+                        should_block = true;
+                    } else {
+                        thread.context.x[0] = 1U;
+                    }
+                    break;
+                }
+                case SvcUnlockMutex: {
+                    std::string sync_error;
+                    const bool unlocked = unlock_mutex(thread.process_id,
+                        static_cast<std::uint32_t>(thread.context.x[0]),
+                        thread.id, &sync_error);
+                    thread.context.x[0] = unlocked ? 0U : 1U;
+                    break;
+                }
+                case SvcMapMemory:
+                case SvcProtectMemory: {
+                    const std::uint64_t base = thread.context.x[0];
+                    const std::uint64_t size = thread.context.x[1];
+                    const std::uint64_t raw_permissions = thread.context.x[2];
+                    bool success = false;
+                    std::string memory_error;
+                    const bool valid_permissions = raw_permissions <= 7U &&
+                        !((raw_permissions & 2U) != 0U &&
+                          (raw_permissions & 4U) != 0U);
+                    if (valid_permissions &&
+                        size <= static_cast<std::uint64_t>(
+                            std::numeric_limits<std::size_t>::max())) {
+                        const auto permissions =
+                            static_cast<core::MemoryPermission>(raw_permissions);
+                        if (svc_number == SvcMapMemory) {
+                            success = map_process_region(thread.process_id,
+                                base, static_cast<std::size_t>(size),
+                                permissions, &memory_error);
+                        } else {
+                            success = protect_process_region(thread.process_id,
+                                base, static_cast<std::size_t>(size),
+                                permissions, &memory_error);
+                        }
+                    }
+                    thread.context.x[0] = success ? 0U : 1U;
+                    break;
+                }
+                case SvcUnmapMemory: {
+                    const std::uint64_t base = thread.context.x[0];
+                    const std::uint64_t size = thread.context.x[1];
+                    std::string memory_error;
+                    const bool success = size <= static_cast<std::uint64_t>(
+                            std::numeric_limits<std::size_t>::max()) &&
+                        unmap_process_region(thread.process_id, base,
+                            static_cast<std::size_t>(size), &memory_error);
+                    thread.context.x[0] = success ? 0U : 1U;
+                    break;
+                }
                 default:
                     handled = false;
                     break;
@@ -343,6 +517,29 @@ bool Runtime::run_thread_with_services(ThreadInfo& thread,
                     thread.context.program_counter = return_address;
                     thread.last_step_result = cpu::StepResult::Executed;
                     report.stop_reason = cpu::StepResult::Executed;
+
+                    if (should_block) {
+                        if (blocked_wait_key == 0U || return_address < 4U) {
+                            thread.state = ThreadState::Faulted;
+                            thread.wait_key = 0U;
+                            current_thread_id_ = 0U;
+                            release_owned_mutexes(thread.id);
+                            report.stop_reason = cpu::StepResult::SystemRegisterFault;
+                            thread.last_step_result = report.stop_reason;
+                            return true;
+                        }
+                        // Retry the blocking SVC after the wait object wakes
+                        // this thread so it only reports successful acquisition
+                        // after the event/semaphore/mutex is actually available.
+                        thread.context.program_counter = return_address - 4U;
+                        std::uint32_t next_thread = 0U;
+                        if (!block_current(blocked_wait_key, next_thread, error))
+                            return false;
+                        report.stop_reason = cpu::StepResult::Branch;
+                        report.instruction_budget_exhausted =
+                            report.instructions_executed >= instruction_budget;
+                        return true;
+                    }
 
                     if (svc_number == SvcYieldThread) {
                         std::uint32_t next_thread = 0U;
