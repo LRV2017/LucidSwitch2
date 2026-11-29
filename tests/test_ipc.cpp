@@ -291,14 +291,18 @@ void test_kernel_ipc_bridge() {
 
     KernelIpcBridge bridge(runtime, services);
     std::uint32_t first_handle = 0U;
+    std::uint32_t first_extra_handle = 0U;
     std::uint32_t second_handle = 0U;
     expect(bridge.connect(first_process, "echo", first_handle, &error),
            "open a service through the kernel IPC bridge");
+    expect(bridge.connect(first_process, "echo", first_extra_handle, &error) &&
+           first_handle != first_extra_handle,
+           "allow one process to own multiple independent service sessions");
     expect(bridge.connect(second_process, "echo", second_handle, &error) &&
            first_handle != second_handle,
            "give each guest process its own kernel session handle");
-    expect(runtime.handle_count() == 2U && services.session_count() == 2U,
-           "track one kernel handle for each service-side session");
+    expect(runtime.handle_count() == 3U && services.session_count() == 3U,
+           "track every kernel handle alongside its service-side session");
 
     const auto message = make_request();
     std::vector<std::uint8_t> encoded;
@@ -320,15 +324,20 @@ void test_kernel_ipc_bridge() {
     expect(!bridge.close(second_process, first_handle, &error),
            "reject another process closing the first process's session handle");
 
-    expect(bridge.close(first_process, first_handle, &error) &&
+    kernel::ProcessInfo terminated{};
+    expect(bridge.terminate_process(first_process, &error) &&
+           runtime.get_process(first_process, terminated) &&
+           terminated.state == kernel::ProcessState::Terminated &&
            runtime.handle_count() == 1U && services.session_count() == 1U,
-           "close the service session and matching kernel handle together");
+           "terminate a process and clean up all of its IPC sessions and handles");
     expect(!bridge.dispatch_message(first_process, first_handle,
+                                    message, encoded, &error) &&
+           !bridge.dispatch_message(first_process, first_extra_handle,
                                     message, encoded, &error),
-           "reject requests after the kernel session handle is closed");
+           "reject requests through every session handle after process exit");
     expect(bridge.close(second_process, second_handle, &error) &&
            runtime.handle_count() == 0U && services.session_count() == 0U,
-           "release all bridge-owned handles and service sessions");
+           "release the remaining process's handle and service session");
 }
 
 } // namespace
