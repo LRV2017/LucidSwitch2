@@ -95,7 +95,7 @@ The guest GPU memory class is bounded host-backed storage, not a hardware memory
 ## Guest kernel runtime substrate
 
 - The private process/thread scheduler is deterministic and cooperative. It is not preemptive, has no timer quantum, and is not a Horizon scheduler.
-- Event, mutex, semaphore, and session host objects exist. Only process/thread identity, thread exit/yield, processor/tick queries, and raw HIPC/CMIF session open/send/close are exposed through Lucid-private guest SVCs; guest wait semantics, guest process/thread creation, transfer-memory semantics, and Horizon handle ABI are not implemented.
+- Event, semaphore, and mutex operations are now exposed through Lucid-private guest SVCs: event create/signal/clear/wait, semaphore create/release/wait, and mutex create/lock/unlock. Waits block the cooperative guest thread on a process-owned wait key and retry the SVC after wake-up. Guest memory map/unmap/protect SVCs also operate on the calling process's address space and reject writable-executable permissions. These are private test conventions, not Horizon ABI behavior; wait-all, timeout semantics, priority inheritance, robust owner-death behavior, process/thread creation, transfer memory, and the Horizon handle ABI remain unsupported.
 - The process runtime owns checked address spaces and can load restricted AArch64 static ELF and the bounded NSO profile. General Horizon loader metadata, launch arguments, TLS ABI, dynamic linking, and Horizon services remain unimplemented.
 
 
