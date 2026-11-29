@@ -77,9 +77,27 @@ To download it:
 4. Extract the downloaded ZIP. It contains `lucidswitch2.exe`, this README,
    the license, and a short build-information file.
 
-The executable is a command-line research build, not a playable Switch or
-Switch 2 emulator. For a quick check, open PowerShell in the extracted folder
-and run `& ".\\lucidswitch2.exe" --self-test`.
+Double-click `lucidswitch2.exe` to open its interactive launcher menu. The
+menu stays open and lets you run the emulator self-check, the eight-core CPU
+demo, the graphics renderer demo, GPU detection, compatibility reports, and a
+built-in homebrew test program. You can also open PowerShell in the extracted
+folder and run `& ".\\lucidswitch2.exe" --self-test`.
+
+This is still a console-based research build, not a native graphical emulator
+frontend or a playable Switch / Switch 2 emulator. It does not launch retail
+games. The menu gives you visible, repeatable ways to verify the systems that
+are actually implemented.
+
+### Run the downloaded EXE
+
+1. Extract the artifact ZIP completely.
+2. Double-click `lucidswitch2.exe`.
+3. Choose `1` to run the self-check. You should see several `[PASS]` lines.
+4. Press Enter to return to the menu. Choose `0` when finished.
+
+If you launch it from PowerShell instead, run `.\ lucidswitch2.exe --menu`
+(without the space after the backslash) to open the same menu, or use
+`.\ lucidswitch2.exe --help` to list command-line options.
 
 ### Windows (PowerShell)
 
