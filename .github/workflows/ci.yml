@@ -129,6 +129,19 @@ jobs:
           grep -q 'child A64 instructions executed through the process runtime' build/guest-thread-demo.txt
         shell: bash
 
+      - name: Verify guest process creation and isolated ELF execution
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            LUCID_BIN="./build/Release/lucidswitch2.exe"
+          else
+            LUCID_BIN="./build/lucidswitch2"
+          fi
+          "$LUCID_BIN" --guest-process-demo > build/guest-process-demo.txt
+          grep -q 'guest SVC created a new process from a static ELF' build/guest-process-demo.txt
+          grep -q 'child received its own address space, stack and main thread' build/guest-process-demo.txt
+          grep -q 'child memory is isolated from the parent' build/guest-process-demo.txt
+        shell: bash
+
       - name: Run bounded CPU demo
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
