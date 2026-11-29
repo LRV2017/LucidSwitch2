@@ -1,6 +1,7 @@
 #include "lucid/kernel/runtime.hpp"
 #include "lucid/switch/nso_loader.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iostream>
