@@ -38,10 +38,25 @@ process's `MemoryBus`; service code is not handed raw host pointers.
 | `0x40` | `SendSyncRequest` | `X0` session handle, `X1` guest request pointer, `X2` request size, `X3` guest response pointer, `X4` response capacity | Sends one raw-data-only HIPC/CMIF request through the owned session. `X0` returns status (0 success, 1 session/dispatch error, 2 invalid guest memory/arguments, 3 response buffer too small); `X1` returns response bytes written. |
 | `0x41` | `CloseSession` | `X0` session handle | Closes the process-owned service session and kernel handle. `X0` returns 0 on success, 1 on failure. |
 | `0x42` | `ConnectToService` | `X0` guest pointer to service name, `X1` byte length (1-8) | Opens a registered service for the calling process. `X0` returns the new process-owned session handle (or 0); `X1` returns 0 on success and 1 on failure. |
+| `0x50` | `CreateEvent` | `X0` initially-signaled flag, `X1` auto-reset flag | Creates an event. `X0` returns the process-owned handle (or 0); `X1` returns status (0 success, 1 failure). |
+| `0x51` | `SignalEvent` | `X0` event handle | Signals and wakes matching guest waiters. `X0` returns 0 on success, 1 on failure. |
+| `0x52` | `ClearEvent` | `X0` event handle | Clears the event signal. `X0` returns 0 on success, 1 on failure. |
+| `0x53` | `WaitEvent` | `X0` event handle | Returns 0 when signaled, 1 for an invalid handle. When unsignaled, the calling guest thread blocks on the event and retries this SVC when awakened. |
+| `0x54` | `CreateSemaphore` | `X0` initial count, `X1` maximum count | Creates a semaphore. `X0` returns the handle (or 0); `X1` returns status. |
+| `0x55` | `ReleaseSemaphore` | `X0` semaphore handle, `X1` release count | Adds permits. `X0` returns the previous count; `X1` returns status (0 success, 1 failure). |
+| `0x56` | `WaitSemaphore` | `X0` semaphore handle | Consumes a permit and returns 0; if no permit is available, the calling thread blocks and retries after wake-up. Invalid handles return 1. |
+| `0x57` | `CreateMutex` | `X0` recursive flag | Creates a mutex. `X0` returns the handle (or 0); `X1` returns status. |
+| `0x58` | `LockMutex` | `X0` mutex handle | Acquires the mutex and returns 0. If another thread owns it, this thread blocks and retries on wake-up. Invalid handles return 1. |
+| `0x59` | `UnlockMutex` | `X0` mutex handle | Releases one ownership level. `X0` returns 0 on success, 1 on failure. |
+| `0x60` | `MapMemory` | `X0` base, `X1` size, `X2` permission bits (R=1, W=2, X=4) | Maps memory in the calling process. `X0` returns 0 on success, 1 on failure. Writable-executable mappings are rejected. |
+| `0x61` | `UnmapMemory` | `X0` base, `X1` size | Unmaps a process-owned region. `X0` returns 0 on success, 1 on failure. |
+| `0x62` | `ProtectMemory` | `X0` base, `X1` size, `X2` permission bits (R=1, W=2, X=4) | Changes permissions for a mapped region. `X0` returns 0 on success, 1 on failure. Writable-executable permissions are rejected. |
 
 The numeric values for `0x10` and `0x1E` preserve the two calls already
 exposed by the single-session emulator. The additional calls are Lucid-private
-extensions. The private IPC calls use the in-process service registry; the
+extensions. The synchronization and memory calls operate only on the calling
+process's private runtime state; they do not provide Horizon's exact ABI,
+priority inheritance, timeout behavior, or memory-management semantics. The private IPC calls use the in-process service registry; the
 service name must have been registered by the host.
 
 ## Guest HIPC/CMIF boundary
@@ -71,22 +86,25 @@ test opens the echo service from guest memory, submits a HIPC/CMIF request,
 checks that the SFCO response was written into the guest response buffer, and
 closes the returned session handle.
 
-Run either integration demo from a built executable:
+Run an integration demo from a built executable:
 
 ```text
 lucidswitch2 --kernel-svc-demo
 lucidswitch2 --guest-ipc-demo
+lucidswitch2 --nso-loader-demo
 ```
 
-Or select menu option 7 for the kernel SVC demo and option 8 for the guest IPC
-round-trip after starting `lucidswitch2.exe` without arguments.
+Or select menu option 7 for the kernel SVC demo, option 8 for the guest IPC
+round-trip, or option 9 for NSO execution after starting `lucidswitch2.exe`
+without arguments. Guest event-wait and process-memory SVCs are covered by the
+`lucid_kernel_runtime_tests` suite.
 
 ## Deliberate limits
 
 This is a narrow guest-kernel and IPC execution slice, not a general OS ABI.
 It does not implement Horizon-compatible syscall numbers, TLS command buffers,
-thread creation or process creation from guest code, guest-visible event/
-semaphore/mutex wait SVCs, HIPC descriptors or domain objects, a broad set of
+thread creation or process creation from guest code, wait-all/timeouts,
+priority inheritance, HIPC descriptors or domain objects, a broad set of
 named Horizon services, filesystem/content services, console audio/input, or
 guest GPU/display services. The current echo service is a host-registered test
 service, not a Nintendo service. This does not make existing homebrew binaries
