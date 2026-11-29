@@ -3,14 +3,16 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <exception>
 #include <limits>
+#include <new>
 #include <utility>
 
 namespace lucid::ipc {
 namespace {
 
-void set_error(std::string* error, const char* message) {
-    if (error != nullptr) *error = message;
+void set_error(std::string* error, const std::string_view message) {
+    if (error != nullptr) error->assign(message);
 }
 
 std::uint32_t read_u32(
@@ -153,13 +155,42 @@ bool ServiceManager::register_service(
         set_error(error, "Service names must contain 1-8 ASCII letters, digits, '-', '_' or ':'.");
         return false;
     }
-    const auto [iterator, inserted] =
-        services_.try_emplace(std::string(service_name));
-    (void)iterator;
-    if (!inserted) {
-        set_error(error, "The service name is already registered.");
+    if (services_.size() >= MaximumServices) {
+        set_error(error, "The bounded service registry is full.");
         return false;
     }
+    try {
+        const auto [iterator, inserted] =
+            services_.try_emplace(std::string(service_name));
+        (void)iterator;
+        if (!inserted) {
+            set_error(error, "The service name is already registered.");
+            return false;
+        }
+    } catch (const std::bad_alloc&) {
+        set_error(error, "Not enough host memory to register the service.");
+        return false;
+    }
+    return true;
+}
+
+bool ServiceManager::unregister_service(
+    const std::string_view service_name, std::string* error) {
+    const auto service = services_.find(service_name);
+    if (service == services_.end()) {
+        set_error(error, "The service is not registered.");
+        return false;
+    }
+    const auto has_live_session = std::any_of(
+        sessions_.begin(), sessions_.end(),
+        [service_name](const auto& entry) {
+            return entry.second.service_name == service_name;
+        });
+    if (has_live_session) {
+        set_error(error, "A service cannot be unregistered while sessions are open.");
+        return false;
+    }
+    services_.erase(service);
     return true;
 }
 
@@ -175,13 +206,85 @@ bool ServiceManager::register_command(
         set_error(error, "A CMIF command requires a valid handler.");
         return false;
     }
-    const auto [iterator, inserted] =
-        service->second.emplace(method_id, std::move(handler));
-    (void)iterator;
-    if (!inserted) {
-        set_error(error, "The method identifier is already registered for this service.");
+    try {
+        const auto [iterator, inserted] =
+            service->second.emplace(method_id, std::move(handler));
+        (void)iterator;
+        if (!inserted) {
+            set_error(error, "The method identifier is already registered for this service.");
+            return false;
+        }
+    } catch (const std::bad_alloc&) {
+        set_error(error, "Not enough host memory to register the command.");
         return false;
     }
+    return true;
+}
+
+bool ServiceManager::open_session(
+    const std::string_view service_name, const std::uint32_t owner_process,
+    SessionId& session_id, std::string* error) {
+    if (owner_process == 0U) {
+        set_error(error, "IPC sessions must belong to a nonzero guest process ID.");
+        return false;
+    }
+    if (services_.find(service_name) == services_.end()) {
+        set_error(error, "The requested service is not registered.");
+        return false;
+    }
+    if (sessions_.size() >= MaximumSessions) {
+        set_error(error, "The bounded IPC session table is full.");
+        return false;
+    }
+    if (next_session_id_ == 0U ||
+        next_session_id_ == std::numeric_limits<SessionId>::max()) {
+        set_error(error, "The IPC session identifier space is exhausted.");
+        return false;
+    }
+
+    try {
+        SessionInfo candidate{};
+        candidate.id = next_session_id_;
+        candidate.owner_process = owner_process;
+        candidate.service_name.assign(service_name);
+        const auto [iterator, inserted] =
+            sessions_.emplace(candidate.id, std::move(candidate));
+        if (!inserted) {
+            set_error(error, "The IPC session identifier is already in use.");
+            return false;
+        }
+        session_id = iterator->first;
+        ++next_session_id_;
+    } catch (const std::bad_alloc&) {
+        set_error(error, "Not enough host memory to open an IPC session.");
+        return false;
+    }
+    return true;
+}
+
+bool ServiceManager::close_session(
+    const std::uint32_t owner_process, const SessionId session_id,
+    std::string* error) {
+    const auto session = sessions_.find(session_id);
+    if (session == sessions_.end()) {
+        set_error(error, "The IPC session does not exist or has already been closed.");
+        return false;
+    }
+    if (owner_process == 0U || session->second.owner_process != owner_process) {
+        set_error(error, "A guest process cannot close another process's IPC session.");
+        return false;
+    }
+    sessions_.erase(session);
+    return true;
+}
+
+bool ServiceManager::get_session(
+    const std::uint32_t owner_process, const SessionId session_id,
+    SessionInfo& output) const {
+    const auto session = sessions_.find(session_id);
+    if (session == sessions_.end() || owner_process == 0U ||
+        session->second.owner_process != owner_process) return false;
+    output = session->second;
     return true;
 }
 
@@ -193,6 +296,17 @@ bool ServiceManager::dispatch(
         set_error(error, "The request command type is not dispatchable.");
         return false;
     }
+    if (request.version > 1U ||
+        (request.type == CommandType::Request && request.version != 0U) ||
+        (request.type == CommandType::RequestWithContext && request.version != 1U)) {
+        set_error(error, "The CMIF request version does not match its command type.");
+        return false;
+    }
+    if (request.payload.size() > MaximumCmifPayloadSize) {
+        set_error(error, "The CMIF request payload exceeds the 1 MiB safety limit.");
+        return false;
+    }
+
     const auto service = services_.find(service_name);
     if (service == services_.end()) {
         set_error(error, "The requested service is not registered.");
@@ -204,21 +318,70 @@ bool ServiceManager::dispatch(
         return false;
     }
 
+    Handler handler;
+    try {
+        handler = command->second;
+    } catch (const std::bad_alloc&) {
+        set_error(error, "Not enough host memory to prepare the CMIF command handler.");
+        return false;
+    }
+
     Response candidate{};
     candidate.version = request.version;
     candidate.token = request.token;
-    if (!command->second(request.payload, candidate.payload,
-                         candidate.result, error)) {
-        if (error != nullptr && error->empty())
-            *error = "The CMIF command handler rejected the request.";
+    std::string handler_error;
+    try {
+        if (!handler(request.payload, candidate.payload,
+                     candidate.result, &handler_error)) {
+            set_error(error, handler_error.empty()
+                ? std::string_view{"The CMIF command handler rejected the request."}
+                : std::string_view{handler_error});
+            return false;
+        }
+    } catch (const std::bad_alloc&) {
+        set_error(error, "The CMIF command handler exhausted host memory.");
+        return false;
+    } catch (const std::exception& exception) {
+        set_error(error, exception.what());
+        return false;
+    } catch (...) {
+        set_error(error, "The CMIF command handler raised an unknown exception.");
+        return false;
+    }
+
+    if (candidate.payload.size() > MaximumCmifPayloadSize) {
+        set_error(error, "The CMIF command response exceeds the 1 MiB safety limit.");
         return false;
     }
     response = std::move(candidate);
     return true;
 }
 
+bool ServiceManager::dispatch(
+    const std::uint32_t owner_process, const SessionId session_id,
+    const ParsedRequest& request, Response& response, std::string* error) const {
+    const auto session = sessions_.find(session_id);
+    if (session == sessions_.end()) {
+        set_error(error, "The IPC session does not exist or has already been closed.");
+        return false;
+    }
+    if (owner_process == 0U || session->second.owner_process != owner_process) {
+        set_error(error, "A guest process cannot use another process's IPC session.");
+        return false;
+    }
+
+    // Copy the name before invoking arbitrary service code. A handler may
+    // mutate unrelated host state, but the session lookup remains stable.
+    const std::string service_name = session->second.service_name;
+    return dispatch(service_name, request, response, error);
+}
+
 std::size_t ServiceManager::service_count() const noexcept {
     return services_.size();
+}
+
+std::size_t ServiceManager::session_count() const noexcept {
+    return sessions_.size();
 }
 
 std::size_t ServiceManager::command_count(
