@@ -72,10 +72,9 @@ A64BlockRunReport A64BlockCache::run(CpuContext& context,core::MemoryBus& memory
             const auto retired=context.instructions_retired-before;
             report.instructions_executed+=retired;stats_.instructions_executed+=retired;
             report.stop_reason=result;advanced=retired!=0U;
-            if(result!=StepResult::Executed){
-                if(result==StepResult::Branch||result==StepResult::ExceptionTaken)break;
-                return report;
-            }
+            if(result==StepResult::ExceptionTaken)return report;
+            if(result==StepResult::Branch)break;
+            if(result!=StepResult::Executed)return report;
             if(memory.region_generation(block->start_pc)!=block->memory_generation)break;
             if(context.program_counter!=expected+4U)break;
         }
